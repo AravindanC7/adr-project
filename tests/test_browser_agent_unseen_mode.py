@@ -386,3 +386,70 @@ def test_typing_a_long_answer_gets_time_for_every_key():
     cfg = BrowserAgentConfig(run_id="x", models=["m"], typing="keys")
     _type(None, Locator(), "a" * 2000, cfg)
     assert seen["timeout"] >= cfg.timeout_ms + 2000 * cfg.key_delay_ms
+
+
+def _metrics(by_group: dict[str, tuple[int, float]], key) -> dict:
+    """A replay metrics.json for every policy: per group (n sessions, TPR); pooled = session
+    mean, as in adr/replay/crossfit.py; CI = TPR +/- 0.1."""
+    n_all = sum(n for n, _ in by_group.values())
+    pooled = sum(n * t for n, t in by_group.values()) / n_all
+    res = {"tpr": pooled, **{f"tpr[{key(g)}]": t for g, (_, t) in by_group.items()}}
+    ci = {"tpr": [pooled - 0.1, pooled + 0.1],
+          **{f"tpr[{key(g)}]": [t - 0.1, t + 0.1] for g, (_, t) in by_group.items()}}
+    one = {"results": {"A_0.05": res, "A_0.01": res}, "ci95": {"A_0.05": ci, "A_0.01": ci},
+           "n_ai_sessions_by_group": {key(g): n for g, (n, _) in by_group.items()}}
+    return {"results": {p: one for p in ("router", "best_single", "all_checks", "random")}}
+
+
+def test_lower_bound_counts_every_session_the_replay_lacks_as_a_miss():
+    d = _driver()
+    exp = d.expected_groups(d.PRIMARY, "gpt-mini")
+    assert exp["L2g"] == "gpt-mini:browser_agent:L2g" and exp["L0"] == "gpt-mini:browser_agent:L0"
+    # L0: 19 of 20 sessions; L2: 20; L2g: absent from the replay altogether
+    m = _metrics({"L0": (19, 0.5), "L2": (20, 0.8)}, lambda g: exp[g])
+    low = d.lower_bound(m, exp, 20)
+    for thr in ("A_0.05", "A_0.01"):
+        g = low[thr]["router"]["groups"]
+        assert (g["L0"]["n"], g["L0"]["r"]) == (19, 1)
+        assert g["L0"]["tpr_low"] == pytest.approx(0.5 * 19 / 20)
+        assert g["L0"]["ci95_low"] == pytest.approx([0.4 * 19 / 20, 0.6 * 19 / 20])
+        assert (g["L2"]["r"], g["L2"]["tpr_low"]) == (0, pytest.approx(0.8))
+        assert (g["L2g"]["n"], g["L2g"]["r"], g["L2g"]["tpr_low"]) == (0, 20, 0.0)
+        p = low[thr]["router"]["pooled"]
+        assert (p["n"], p["r"]) == (39, 21)
+        # detections over all 60 expected sessions: (0.5 * 19 + 0.8 * 20) / 60
+        assert p["tpr_low"] == pytest.approx((0.5 * 19 + 0.8 * 20) / 60)
+    assert "| A_0.05 | router | pooled | 39 | 21 |" in d.lower_bound_md(low)
+
+
+def test_a_sample_present_only_outside_the_arms_banks_counts_as_a_miss_there():
+    """Review of #66: a text session that answered only GSS / IPIP is present for the group as a
+    whole, but has no rows in arm-hidden-banks; that replay must count it as a miss."""
+    import pandas as pd
+
+    from adr.replay.composite import join_ai_sessions
+
+    d = _driver()
+    banks = {"quiz-arc-200": "arc:1", "quiz-mmlu-200": "mmlu:1",
+             "assignment-asurre-train": "asurre_nature_phd_2019:1", "survey-gss": "gss:1"}
+    rows = []
+    for b, item in banks.items():
+        rid = d.run_id("L0", b, False)
+        for s in range(3):
+            if s == 2 and b != "survey-gss":  # sample 2 answered the survey only
+                continue
+            rows.append({"run_id": rid, "session_id": f"{rid}:gpt-mini:{s}",
+                         "respondent_kind": "ai", "model": "gpt-mini",
+                         "attack_mode": "browser_agent", "attacker_level": "L0",
+                         "prompt_version": "ba-v1", "item_id": item, "split": "train",
+                         "heldout_model": False})
+    rows = pd.DataFrame(rows)
+    arm_banks = d.ARM["arm-hidden-banks"][1]
+    in_arm = rows[rows["run_id"].isin({d.run_id("L0", b, False) for b in arm_banks})]
+    sessions = join_ai_sessions(in_arm).rows["session_id"].nunique()
+    assert sessions == 2  # what the arm replay sees
+    assert join_ai_sessions(rows).rows["session_id"].nunique() == 3  # present over all banks
+    exp = {"L0": d.expected_groups(("L0",), "gpt-mini")["L0"]}
+    low = d.lower_bound(_metrics({"L0": (sessions, 1.0)}, lambda g: exp[g]), exp, 3)
+    g = low["A_0.05"]["router"]["groups"]["L0"]
+    assert (g["n"], g["r"]) == (2, 1) and g["tpr_low"] == pytest.approx(2 / 3)

@@ -115,6 +115,11 @@ def test_driver_gpt_mini_is_unchanged_and_claude_haiku_carries_the_opt_in():
         "ba-um-replay-arm-hidden-banks", "ba-um-replay-arm-arc"]  # gpt-mini keeps the plan's ids
     assert all(r[0].endswith("-claude-haiku") for r in d.replays(False, model="claude-haiku"))
     assert d.MODELS["claude-haiku"]["job"] == "ba-unseen-mode-claude-haiku"
+    # the lower bound finds each claude-haiku replay's groups and their keys
+    assert d.replay_groups("ba-um-replay-arm-arc-claude-haiku") == ("L0", "L0-cliparia")
+    assert d.replay_groups("ba-um-replay-all-calibration-items-claude-haiku") == d.PRIMARY
+    assert d.expected_groups(("L2g",), "claude-haiku") == {
+        "L2g": "claude-haiku:browser_agent:L2g"}
 
 
 # ---------------------------------------------------------------- the runner, on the page
