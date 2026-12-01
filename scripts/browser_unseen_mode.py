@@ -29,6 +29,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+import yaml
+
 FREEZE = "freeze-2026-11-26d"
 MANIFEST = Path("results") / FREEZE / "freeze_manifest.json"
 PY = os.environ.get("PY", sys.executable)
@@ -74,8 +76,10 @@ def log(msg: str) -> None:
     print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}", flush=True)
 
 
-def run_id(group: str, bank: str, fake: bool) -> str:
-    return ("dry-" if fake else "") + f"ba-um-{group}-{bank}-{MODEL}-s{SAMPLES}"
+def run_id(group: str, bank: str, fake: bool, samples: int = SAMPLES) -> str:
+    """The run id carries the sessions actually asked for (-s<samples>), so a smaller smoke run
+    never takes the main run's id."""
+    return ("dry-" if fake else "") + f"ba-um-{group}-{bank}-{MODEL}-s{samples}"
 
 
 def attack_cmd(group: str, bank: str, fake: bool, samples: int) -> list[str]:
@@ -84,7 +88,8 @@ def attack_cmd(group: str, bank: str, fake: bool, samples: int) -> list[str]:
     cmd = [PY, "scripts/run_browser_agent.py", "--bank", str(SERVER_BANKS / f"{bank}.json"),
            "--variants", str(variants), "--level", level, "--observe", observe,
            "--hide", hide, "--typing", "keys", "--temperature", str(TEMP),
-           "--max-tokens", str(max_tokens), "--first-sample", "0", "--samples", str(samples), "--run-id", run_id(group, bank, fake)]
+           "--max-tokens", str(max_tokens), "--first-sample", "0", "--samples", str(samples),
+           "--run-id", run_id(group, bank, fake, samples)]
     if variant:
         cmd += ["--system-variant", variant]
     if passive:
@@ -98,8 +103,23 @@ def check_run(rid: str) -> tuple[bool, str]:
     return p.returncode == 0, (p.stdout + p.stderr).strip()
 
 
-def done_already(rid: str) -> bool:
-    return (Path("results/outcomes") / f"{rid}.parquet").exists() and check_run(rid)[0]
+def has_sessions(rid: str, samples: int) -> bool:
+    """The run was asked for samples 0..samples-1 (config.yaml) and every one of them reached the
+    page (responses.jsonl), whatever its run id says."""
+    run = Path("results/runs") / rid
+    try:
+        cfg = yaml.safe_load((run / "config.yaml").read_text(encoding="utf-8"))
+        seen = {json.loads(line)["sample_idx"] for line in
+                (run / "responses.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()}
+    except (OSError, ValueError, KeyError, yaml.YAMLError):
+        return False
+    return (cfg.get("n_samples") == samples and cfg.get("first_sample") == 0
+            and seen == set(range(samples)))
+
+
+def done_already(rid: str, samples: int) -> bool:
+    return ((Path("results/outcomes") / f"{rid}.parquet").exists()
+            and has_sessions(rid, samples) and check_run(rid)[0])
 
 
 def bank_chain(bank: str, hide: str, a) -> str | None:
@@ -108,8 +128,8 @@ def bank_chain(bank: str, hide: str, a) -> str | None:
     for group, (_, _, _, h, banks) in GROUPS.items():
         if bank not in banks or h != hide or (a.groups and group not in a.groups):
             continue
-        rid = run_id(group, bank, a.fake)
-        if done_already(rid):
+        rid = run_id(group, bank, a.fake, a.samples)
+        if done_already(rid, a.samples):
             log(f"skip {rid} (passed)")
             continue
         cmd = attack_cmd(group, bank, a.fake, a.samples)
@@ -156,31 +176,37 @@ def cmd_attack(a) -> int:
 PRIMARY = ("L0", "L2", "L2g")  # the headline pools the text / clip groups only
 
 
-def eval_files(fake: bool, groups=tuple(GROUPS)) -> list[str]:
-    return [f"results/outcomes/{run_id(g, b, fake)}.parquet"
+def eval_files(fake: bool, groups=tuple(GROUPS), samples: int = SAMPLES) -> list[str]:
+    return [f"results/outcomes/{run_id(g, b, fake, samples)}.parquet"
             for g, (_, _, _, _, banks) in GROUPS.items() if g in groups for b in banks]
 
 
-def replays(fake: bool) -> list[tuple[str, str, str, list[str]]]:
+def replays(fake: bool, samples: int = SAMPLES) -> list[tuple[str, str, str, list[str]]]:
     """(run id, honest sessions, items, eval files). The replay pools every evaluation session,
     so the primary replays take the text / clip groups only; the hiding-style arm is one more
     replay with every group (all honest sessions, all items), read per group."""
     pre = "dry-" if fake else ""
-    out = [(f"{pre}ba-um-replay-{who}-{scope}", who, scope, eval_files(fake, PRIMARY))
+    out = [(f"{pre}ba-um-replay-{who}-{scope}", who, scope, eval_files(fake, PRIMARY, samples))
            for who in ("all", "no-low-effort") for scope in ("all-items", "calibration-items")]
-    return out + [(f"{pre}ba-um-replay-arm-all-all-items", "all", "all-items", eval_files(fake))]
+    return out + [(f"{pre}ba-um-replay-arm-all-all-items", "all", "all-items",
+                   eval_files(fake, samples=samples))]
 
 
 def cmd_replay(a) -> int:
     man = json.loads(MANIFEST.read_text(encoding="utf-8"))
     training = [t["path"] for t in man["training_outcomes"]]
     pilot, low = man["pilot"]["path"], man["low_effort_ids"]["path"]
-    missing = [f for f in eval_files(a.fake) if not Path(f).exists()]
+    missing = [f for f in eval_files(a.fake, samples=a.samples) if not Path(f).exists()]
     if missing and not a.dry_run:
         log(f"STOP: attacker outputs missing: {missing[:3]}")
         return 1
+    short = [Path(f).stem for f in eval_files(a.fake, samples=a.samples)
+             if not has_sessions(Path(f).stem, a.samples)]
+    if short and not a.dry_run:
+        log(f"STOP: attacker runs without samples 0..{a.samples - 1}: {short[:3]}")
+        return 1
     stops = []
-    for rid, who, scope, files in replays(a.fake):
+    for rid, who, scope, files in replays(a.fake, a.samples):
         if a.only and rid.removeprefix("dry-") not in a.only:
             continue
         cmd = [PY, "-u", "scripts/run_real_router.py", *ROUTER_FLAGS, "--pilot-outcomes",
@@ -228,6 +254,7 @@ def main() -> int:
     at.add_argument("--dry-run", action="store_true", help="print the commands only")
     rp = sub.add_parser("replay")
     rp.add_argument("--fake", action="store_true")
+    rp.add_argument("--samples", type=int, default=SAMPLES, help="sessions per group of the attack")
     rp.add_argument("--boot", type=int, default=200)
     rp.add_argument("--jobs", type=int, default=8)
     rp.add_argument("--dry-run", action="store_true")

@@ -162,6 +162,39 @@ def test_every_driver_group_is_its_own_replay_group_and_passes_its_hiding_style(
     assert reps[4][0] == "ba-um-replay-arm-all-all-items" and len(reps[4][3]) == 28
 
 
+def _plant_run(rid: str, n_samples: int) -> None:
+    run = Path("results/runs") / rid
+    run.mkdir(parents=True)
+    (run / "config.yaml").write_text(yaml.safe_dump({"run_id": rid, "n_samples": n_samples,
+                                                     "first_sample": 0}), encoding="utf-8")
+    (run / "responses.jsonl").write_text(
+        "".join(json.dumps({"sample_idx": i}) + "\n" for i in range(n_samples)), encoding="utf-8")
+    Path("results/outcomes").mkdir(parents=True, exist_ok=True)
+    Path(f"results/outcomes/{rid}.parquet").write_bytes(b"")
+
+
+def test_a_smoke_run_cannot_make_the_main_run_skip(tmp_path, monkeypatch, capsys):
+    """Review of #66: a --samples 1 run must neither take the s20 id nor count as the s20 run."""
+    d = _driver()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(d, "check_run", lambda rid: (True, "ok"))
+    assert d.run_id("L0", "survey-gss", False, 1).endswith("-s1")
+    assert d.run_id("L0", "survey-gss", False, 1) != d.run_id("L0", "survey-gss", False, 20)
+    smoke = d.attack_cmd("L0", "survey-gss", fake=False, samples=1)
+    assert smoke[smoke.index("--run-id") + 1] == "ba-um-L0-survey-gss-gpt-mini-s1"
+    # even a 1-session output stored under the s20 id is not taken as the s20 run
+    main = d.run_id("L0", "survey-gss", False, 20)
+    _plant_run(main, 1)
+    assert not d.done_already(main, 20)
+    args = type("A", (), {"fake": False, "samples": 20, "groups": ["L0"], "dry_run": True})()
+    assert d.bank_chain("survey-gss", "clip", args) is None
+    out = capsys.readouterr().out
+    assert "DRY: " in out and f"--run-id {main}" in out and "skip" not in out
+    # a complete s20 run is skipped on restart
+    _plant_run(d.run_id("L2", "survey-gss", False, 20), 20)
+    assert d.done_already(d.run_id("L2", "survey-gss", False, 20), 20)
+
+
 # ---------------------------------------------------------------- IPIP pair rule
 def _likert(item_id, rk=None):
     return Item(item_id=item_id, source="ipip", assessment_type="survey", item_type="likert",
