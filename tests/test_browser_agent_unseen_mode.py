@@ -269,3 +269,20 @@ def test_a_cut_off_reply_is_fatal(page_runs):
     ok, _ = fm.check_run(r["dir"])
     assert not ok
     assert read_outcomes(page_runs["root"] / "outcomes" / "cut.parquet").empty
+
+
+def test_typing_a_long_answer_gets_time_for_every_key():
+    from adr.harness.browser_agent import _type
+
+    seen = {}
+
+    class Locator:
+        def click(self):
+            pass
+
+        def press_sequentially(self, text, delay, timeout):
+            seen.update(n=len(text), delay=delay, timeout=timeout)
+
+    cfg = BrowserAgentConfig(run_id="x", models=["m"], typing="keys")
+    _type(None, Locator(), "a" * 2000, cfg)
+    assert seen["timeout"] >= cfg.timeout_ms + 2000 * cfg.key_delay_ms

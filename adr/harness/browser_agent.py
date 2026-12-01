@@ -182,7 +182,10 @@ def _type(page: Any, locator: Any, text: str, cfg: BrowserAgentConfig) -> None:
         locator.fill(text)
     else:
         locator.click()
-        locator.press_sequentially(text, delay=cfg.key_delay_ms)
+        # Typing takes len(text) x key_delay_ms; a long written answer (1000-token replies on
+        # the written-answer bank) would exceed the per-action timeout, so it gets that much more.
+        locator.press_sequentially(text, delay=cfg.key_delay_ms,
+                                   timeout=cfg.timeout_ms + len(text) * cfg.key_delay_ms)
 
 
 def number_text(answer: float) -> str:
