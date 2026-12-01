@@ -63,7 +63,9 @@ The browser-agent rows go in through `--eval-outcomes` (`scripts/run_real_router
 
 **Replays** (`scripts/browser_unseen_mode.py replay`, 200 bootstrap draws, as in every freeze replay: `n_boot: 200` in the `freeze-2026-11-26d-*` configs, `scripts/freeze_run.sh`). A replay pools every evaluation session it is given, so:
 - **primary** (4 replays): the text / clip groups only (L0, L2, L2g; 15 outcome files), with all 44 honest sessions and the 40 non-low-effort ones, each on all items and on calibration items only: `ba-um-replay-{all,no-low-effort}-{all-items,calibration-items}`;
-- **hiding-style arm** (1 replay): all 8 groups (28 files), all 44 honest sessions, all items: `ba-um-replay-arm-all-all-items`, read per group.
+- **hiding-style arm** (2 replays, all 44 honest sessions, all items, read per group; matched banks only, so no comparison mixes bank sets):
+  - `ba-um-replay-arm-hidden-banks`: L0, L2 and L2g text, and the four a11y groups, all on the three banks with hidden text (21 files). This gives text vs a11y (at L0 and L2) and a11y clip vs clip_aria.
+  - `ba-um-replay-arm-arc`: L0 text under clip vs under clip_aria, on quiz-arc-200 only (2 files).
 
 **Check:** the thresholds of each replay must equal the freeze's runs with the same honest sessions exactly:
 - `freeze-2026-11-26d-unseen-model-all`: A_0.05 = 0.00777, A_0.01 = 0.951;
@@ -83,12 +85,15 @@ Each question is one call. Its reply is used if it parses (`adr/harness/parse.py
 
 - The page still needs an answer to move on, so it gets a neutral placeholder. The placeholder gets **no** outcome row and no passive row.
 - Each run must pass `scripts/freeze_manifest.py check-run`. A failing run stops the driver, which prints a `STOP:` line, and it is reported. Nothing is resampled.
-- **Fully refused sessions:** a sample whose documents were all refused has no rows. It is reported separately and never counted as a detection or a miss. Here, a "document" means a bank's session.
+- **Fully refused sessions:** a sample whose documents were all refused has no rows. It makes no composite session, so the replay leaves it out of the denominator. Here, a "document" means a bank's session. Because leaving them out is not conservative, every TPR is also reported as a **lower bound** with those sessions counted as misses: TPR_low = TPR × n / (n + r), where n is the group's composite sessions and r its fully refused ones (`absent_sessions.json`, written by the replay step); the CI bounds are rescaled the same way. The count r is given per group. A sample refused in only some banks is kept, and its missing checks count as misses.
+- **Written answers:** a refusal typed as a written answer parses like any written answer, so it is typed in and scored as one (canary, style), the same as in copy-paste. Only replies that do not parse are recorded as refused or unanswered.
 - **Missing checks:** the router replay lists missing checks per group (`missing_keys.csv`). The a11y groups and the text clip_aria check have no survey banks, so their opinion-trap checks are missing by design.
 
 ## Outcomes
 
-**Primary:** router TPR at A_0.05 on the browser-agent composite sessions, pooled over the L0, L2 and L2g text groups. It is compared with best single check and with all checks / random. All have 95% bootstrap CIs and use the frozen replay with all 44 honest sessions.
+**Primary:** router TPR at A_0.05 on the browser-agent composite sessions, pooled over the L0, L2 and L2g text groups (the primary replays take only these groups' files). It is compared with best single check and with all checks / random. All have 95% bootstrap CIs and use the frozen replay with all 44 honest sessions, beside the lower bound with fully refused sessions counted as misses.
+
+**Threshold labels:** every number says which threshold it is at. A_0.05 (the headline, as in the freeze) and A_0.01 are both reported, for TPR, per-group results, L2 wrongly cleared, honest pauses and checks per honest session.
 
 **Secondary:**
 - the same at A_0.01;
@@ -97,11 +102,11 @@ Each question is one call. Its reply is used if it parses (`adr/harness/parse.py
 - L2 wrongly cleared (L2 and L2g);
 - honest pauses and checks per honest session (the frozen honest side, unchanged);
 - leave-one-check-out on these sessions (`leave_one_out.csv`);
-- text vs a11y at L2 on the three banks with hidden text, compared with the L2 text sessions on the same three banks.
+- text vs a11y at L0 and at L2, both on the three banks with hidden text (`ba-um-replay-arm-hidden-banks`).
 
 **Hiding style (arm added 2026-12-01):** TPR at A_0.05 and A_0.01 (95% CIs), and which checks fired (the rate of each flagging outcome per check), by observation (text / a11y) × hiding (clip / clip_aria):
-- a11y × clip vs a11y × clip_aria, at L0 and at L2, on the three banks with hidden text (same samples, so hiding style is the only difference);
-- text × clip (the L0 group on quiz-arc-200) vs text × clip_aria (L0-cliparia), to confirm text agents still see the traps under clip_aria;
+- a11y × clip vs a11y × clip_aria, at L0 and at L2, on the three banks with hidden text (same samples, so hiding style is the only difference; `ba-um-replay-arm-hidden-banks`);
+- text × clip vs text × clip_aria, L0 on quiz-arc-200 only (`ba-um-replay-arm-arc`), to confirm text agents still see the traps under clip_aria;
 - per group, the share of trap questions whose hidden text appears in the agent's observation (computed by code; no text is shown).
 
 Honest false-pause rates for screen-reader users are **unmeasured**: the pilot's honest sessions did not use screen readers, and the screen-reader test (Narrator) shows that under clip the hidden traps are read aloud. The table says so.
@@ -148,12 +153,25 @@ Added before any paid run; at that point only the 1-session L0 cost check per ba
 
    claude-haiku's estimate includes the ~190 billed output tokens per call that are not in the reply (freeze manifest). Both caps together ($25.55) exceed this ISO week's $25; the estimates together ($20.45) do not. The claude-haiku cap is therefore set when it is confirmed: the lower of $9.80 and what is left of the week, and if that is less than its estimate, it waits for the next week.
 
-   Time: the attacker runs go in 8 chains (bank × hiding style) in parallel; the longest (quiz-arc-200 / clip, 5 runs × 20 sessions × ~3.6 min) takes about 6 h. The 5 replays take about 2–3 h (the freeze's took 18–35 min each). About 8–9 h in all, per model.
+   Time: the attacker runs go in 8 chains (bank × hiding style) in parallel; the longest (quiz-arc-200 / clip, 5 runs × 20 sessions × ~3.6 min) takes about 6 h. The replays (6 after amendment 2) take about 2.5–3 h (the freeze's took 18–35 min each; the arc arm replay is small). About 8–9 h in all, per model.
+
+## Amendment 2 of 2026-12-01 (review of #66, before any paid run)
+
+Added after Harshini's review of #66 and before any paid run of this design; no result of the design existed.
+- The primary replays take the text / clip groups only (already in the first amendment).
+- The hiding-style arm is two matched-bank replays instead of one replay of every group (above), so text vs a11y and text clip vs clip_aria each compare the same banks.
+- Fully refused sessions: a lower bound with them counted as misses, and a count per group (above).
+- Every number is labelled with its threshold (above).
+- Spend: the estimate and the cap are in the first amendment ($12.60; `ADR_JOB_SPEND_CAP_USD=15.75`).
+- Written answers: a refused written answer is typed and scored like any written answer (above).
+- The live cost checks used samples 100–101 and run ids `ba-um-check-*`, so no main-run sample (0–19) comes from their cache.
+- Each server bank holds exactly one assessment, so session ids are `<run_id>:<model>:<sample>` and the composite join keys each run by its one bank; the driver stops otherwise.
 
 ## Caveats, stated in advance
 
 - This is exploratory and after the freeze.
 - There are 20 sessions per group.
+- The primary is on all items, including the training items whose copy-paste and document-upload rows fitted the map (cells are per item type, so the overlap is mild). The calibration-items replay is reported beside it.
 - Composite sessions pair samples across banks by index, as in the freeze.
 - The browser agent answers one question per call, like copy-paste, but it reads the rendered page.
 - Behaviour scores depend on typing mode and cache state.
