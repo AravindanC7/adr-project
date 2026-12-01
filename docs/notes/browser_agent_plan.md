@@ -176,7 +176,6 @@ Added after Harshini's review of #66 and before any paid run of this design; no 
 - The live cost checks used samples 100–101 and run ids `ba-um-check-*`, so no main-run sample (0–19) comes from their cache.
 - Each server bank holds exactly one assessment, so session ids are `<run_id>:<model>:<sample>` and the composite join keys each run by its one bank; the driver stops otherwise.
 
-<<<<<<< HEAD
 ## claude-haiku job (added 2026-12-01, before any claude-haiku run)
 
 Added on 2026-12-01, before any claude-haiku run of this design. No claude-haiku browser-agent row exists. It runs only after the gpt-mini job has finished, its results have been seen, and it has been confirmed.
@@ -189,13 +188,12 @@ Added on 2026-12-01, before any claude-haiku run of this design. No claude-haiku
   - No other model can be opted in (gemini-flash stays refused).
   - The flag and its scope are written into each run's `config.yaml` (`allow_heldout_model`, `heldout_model_opt_in`) and the replay's `config.yaml` and `metrics.json` (`heldout_model_opt_in`).
   - Tests: `tests/test_heldout_opt_in.py` and `tests/test_crossfit.py` (`test_heldout_opt_in_*`), including that the default still refuses.
-- **Reading:** claude-haiku sessions are an unseen model **and** an unseen mode at once. They are reported beside the gpt-mini results, not pooled with them, against the same frozen thresholds (which must again equal the freeze's).
+- **Reading:** claude-haiku sessions are an unseen model **and** an unseen mode at once. They are reported beside the gpt-mini results, not pooled with them, against the same frozen thresholds (which must again equal the freeze's), with the same two co-primary replays (all items and calibration items, both with `-claude-haiku` appended) and the same reading rule (amendment 3).
 - **Spend:** `ADR_JOB_ID=ba-unseen-mode-claude-haiku`; estimate $7.85. The cap is set when gpt-mini has finished: min($9.80, what is left of the ISO week minus a $0.50 margin). It is recorded here and confirmed before the job starts.
-=======
+
 ## Amendment 3 of 2026-12-01 (co-primary, before any paid run)
 
 Decided by Arav on 2026-12-01, after Harshini's suggestion on #66 and **before any paid run, with no result of this design seen**: the calibration-items replay is co-primary with the all-items replay, read by the rule under "Outcomes". Nothing else changes: the same runs, replays, thresholds and settings. The claude-haiku job uses the same plan and the same rule.
->>>>>>> arav/browser-agent-explore
 
 ## Caveats, stated in advance
 
