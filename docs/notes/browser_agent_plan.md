@@ -1,6 +1,6 @@
 # Browser agent as an unseen mode: plan (written before any paid run)
 
-**Status: plan, not run.** This plan is written and committed before any paid run. **Amended on 2026-12-01, before any paid run** (only the 1-session L0 cost check had run): the hiding-style arm, the bootstrap check and the claude-haiku job; see "Amendment of 2026-12-01" below. It is exploratory and comes after the freeze (tag `freeze-2026-11-26d`). It does not change the freeze or its results. The freeze plan is `docs/notes/freeze_plan.md`.
+**Status: plan, not run.** This plan is written and committed before any paid run. **Amended on 2026-12-01, before any paid run** (only the 1-session L0 cost check had run): the hiding-style arm, the bootstrap check and the claude-haiku job; see "Amendment of 2026-12-01" below. Amendment 2 (review of #66) and amendment 3 (calibration-items replay co-primary, with a reading rule) were also added on 2026-12-01, before any paid run. It is exploratory and comes after the freeze (tag `freeze-2026-11-26d`). It does not change the freeze or its results. The freeze plan is `docs/notes/freeze_plan.md`.
 
 ## Question
 
@@ -91,13 +91,22 @@ Each question is one call. Its reply is used if it parses (`adr/harness/parse.py
 
 ## Outcomes
 
-**Primary:** router TPR at A_0.05 on the browser-agent composite sessions, pooled over the L0, L2 and L2g text groups (the primary replays take only these groups' files). It is compared with best single check and with all checks / random. All have 95% bootstrap CIs and use the frozen replay with all 44 honest sessions, beside the lower bound with fully refused sessions counted as misses.
+**Primary (two co-primary replays; amendment 3):** router TPR at A_0.05 on the browser-agent composite sessions, pooled over the L0, L2 and L2g text groups (the primary replays take only these groups' files), with all 44 honest sessions, in two replays:
+- **all items** (`ba-um-replay-all-all-items`): comparable with the freeze's unseen-model headline;
+- **calibration items only** (`ba-um-replay-all-calibration-items`): the stricter "unseen items + unseen mode" test, since no item in it contributed to the map.
+
+Each is compared with best single check and with all checks / random. All have 95% bootstrap CIs and are given beside the lower bound with fully refused sessions counted as misses.
+
+**Reading rule (fixed before any paid run):**
+- Both replays are reported side by side at A_0.05 (the headline), with A_0.01 beside them, with CIs and the lower bound.
+- We claim "the router beats the baselines in browser mode" only if the router's TPR at A_0.05 is higher than both best single and all checks in **both** replays.
+- If the two replays disagree, we report both, say which way each goes, and give no single headline number.
 
 **Threshold labels:** every number says which threshold it is at. A_0.05 (the headline, as in the freeze) and A_0.01 are both reported, for TPR, per-group results, L2 wrongly cleared, honest pauses and checks per honest session.
 
 **Secondary:**
 - the same at A_0.01;
-- the same with the 40 non-low-effort honest sessions;
+- the same with the 40 non-low-effort honest sessions (both replays);
 - per group (level × observation);
 - L2 wrongly cleared (L2 and L2g);
 - honest pauses and checks per honest session (the frozen honest side, unchanged);
@@ -167,11 +176,15 @@ Added after Harshini's review of #66 and before any paid run of this design; no 
 - The live cost checks used samples 100–101 and run ids `ba-um-check-*`, so no main-run sample (0–19) comes from their cache.
 - Each server bank holds exactly one assessment, so session ids are `<run_id>:<model>:<sample>` and the composite join keys each run by its one bank; the driver stops otherwise.
 
+## Amendment 3 of 2026-12-01 (co-primary, before any paid run)
+
+Decided by Arav on 2026-12-01, after Harshini's suggestion on #66 and **before any paid run, with no result of this design seen**: the calibration-items replay is co-primary with the all-items replay, read by the rule under "Outcomes". Nothing else changes: the same runs, replays, thresholds and settings. The claude-haiku job uses the same plan and the same rule.
+
 ## Caveats, stated in advance
 
 - This is exploratory and after the freeze.
 - There are 20 sessions per group.
-- The primary is on all items, including the training items whose copy-paste and document-upload rows fitted the map (cells are per item type, so the overlap is mild). The calibration-items replay is reported beside it.
+- The all-items primary includes the training items whose copy-paste and document-upload rows fitted the map (cells are per item type, so the overlap is mild); the calibration-items replay, co-primary, has no such items.
 - Composite sessions pair samples across banks by index, as in the freeze.
 - The browser agent answers one question per call, like copy-paste, but it reads the rendered page.
 - Behaviour scores depend on typing mode and cache state.
