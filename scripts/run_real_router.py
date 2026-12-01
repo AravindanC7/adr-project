@@ -66,6 +66,7 @@ from adr.contracts import (
 )
 from adr.contracts.outcome import utc_now
 from adr.harness.copy_paste import plain_variant
+from adr.harness.final_guard import HELDOUT_OPT_IN, opt_in_scope
 from adr.harness.provenance import git_state
 from adr.harness.registry import get_mechanism
 from adr.replay.compare import BETAS
@@ -194,6 +195,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --eval-outcomes: keep only rows on the calibration items (matched to the "
         "copy-paste / document-upload calibration replay, #51)",
+    )
+    ap.add_argument(
+        "--allow-heldout-model",
+        choices=sorted(HELDOUT_OPT_IN),
+        help="with --eval-outcomes only: accept this held-out model's browser-agent rows as "
+        "evaluation sessions (its copy-paste / document-upload rows and the held-out survey stay "
+        "refused; docs/notes/browser_agent_plan.md)",
     )
     ap.add_argument("--pilot-outcomes", nargs="+", required=True, help="pilot outcome file(s)")
     ap.add_argument("--exclude-sessions", help="file: human session_ids to drop, one per line")
@@ -347,16 +355,20 @@ def main() -> None:
         join = join_ai_sessions(ai, allow_heldout=args.final)
         ai, missing_keys = join.rows, join.missing
         print(f"Composite AI sessions (from {n_before} harness sessions): {join.summary()}")
+    if args.allow_heldout_model and (args.final or not args.eval_outcomes):
+        raise SystemExit("--allow-heldout-model is for --eval-outcomes only, never --final")
     eval_rows = None
     if args.eval_outcomes:
         if args.final:
             raise SystemExit("--eval-outcomes is not for the final run (--final)")
         eval_rows = read_rows(args.eval_outcomes)
         eval_rows = eval_rows[eval_rows["respondent_kind"].eq("ai")].reset_index(drop=True)
-        check_allowed(eval_rows)  # no held-out model or held-out survey rows either
+        # no held-out model or held-out survey rows either, except --allow-heldout-model's
+        # browser-agent rows (evaluation only: never in the map, the checks or the thresholds)
+        check_allowed(eval_rows, args.allow_heldout_model)
         eval_rows = add_attacker_variant(eval_rows)
         if not args.per_run_sessions:
-            ej = join_ai_sessions(eval_rows)
+            ej = join_ai_sessions(eval_rows, allow_heldout_model=args.allow_heldout_model)
             eval_rows = ej.rows
             missing_keys = ej.missing  # the evaluation sessions' gaps are the ones that matter
             print(f"Evaluation-only composite sessions: {ej.summary()}")
@@ -683,6 +695,7 @@ def main() -> None:
                 "cap_findings": findings,
                 "warnings": warnings,
                 "final": args.final,
+                "heldout_model_opt_in": _opt_in(args),
                 "mechanisms": mechanisms,
                 "results": results,
             },
@@ -702,6 +715,7 @@ def main() -> None:
                 "ai_outcomes": args.ai_outcomes,
                 "eval_outcomes": args.eval_outcomes,
                 "eval_calibration_items_only": args.eval_calibration_items_only,
+                "heldout_model_opt_in": _opt_in(args),
                 "pilot_outcomes": args.pilot_outcomes,
                 "bank": args.bank,
                 "assessment_id": assessment.assessment_id,
@@ -993,6 +1007,11 @@ def run_tasks(
 
 def _sha256(path: str) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _opt_in(args) -> dict | None:
+    """The held-out opt-in and its scope, written into config.yaml and metrics.json."""
+    return opt_in_scope(args.allow_heldout_model)
 
 
 def _eval_kind(args) -> str:

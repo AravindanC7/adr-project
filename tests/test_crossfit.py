@@ -1056,3 +1056,66 @@ def test_eval_outcomes_refuse_the_final_run_and_heldout_rows(tmp_path):
     proc = subprocess.run([*_cmd(tmp_path), "--eval-outcomes", str(tmp_path / "held.parquet")],
                           cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
     assert proc.returncode != 0
+
+
+def _haiku_eval(tmp_path, name, mode="browser_agent", item_prefix=None):
+    """The browser-agent evaluation rows as claude-haiku (held-out model) rows."""
+    frame = pd.read_parquet(_eval_file(tmp_path))
+    frame["model"] = "claude-haiku"
+    frame["heldout_model"] = True
+    frame["attack_mode"] = mode
+    frame["session_id"] = frame["session_id"].str.replace(":gpt-mini:", ":claude-haiku:")
+    if item_prefix:
+        frame["item_id"] = item_prefix + frame["item_id"]
+    path = tmp_path / f"{name}.parquet"
+    write_outcomes([OutcomeRow(**r) for r in frame.to_dict("records")], path)
+    return str(path)
+
+
+def _router(tmp_path, run_id, *extra):
+    cmd = [c if c != "r" else run_id for c in _cmd(tmp_path)]
+    return subprocess.run([*cmd, *extra], cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", check=False)
+
+
+def test_heldout_opt_in_evaluates_claude_haiku_browser_rows_only_and_is_recorded(tmp_path):
+    _files(tmp_path)
+    base = _router(tmp_path, "base")
+    assert base.returncode == 0, base.stderr[-3000:]
+    ev = _haiku_eval(tmp_path, "haiku-ba")
+    # default: refused, as before
+    assert _router(tmp_path, "no-flag", "--eval-outcomes", ev).returncode != 0
+    # opted in: evaluation sessions only; the thresholds do not move
+    proc = _router(tmp_path, "opted", "--eval-outcomes", ev, "--allow-heldout-model",
+                   "claude-haiku")
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    out = tmp_path / "real-router" / "opted"
+    assert _thresholds(out) == _thresholds(tmp_path / "real-router" / "base")
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert set(metrics["results"]["router"]["n_ai_sessions_by_group"]) == {
+        "claude-haiku:browser_agent:L0"}
+    assert metrics["heldout_model_opt_in"]["model"] == "claude-haiku"
+    assert metrics["heldout_model_opt_in"]["attack_mode"] == "browser_agent"
+    conf = yaml.safe_load((out / "config.yaml").read_text())
+    assert conf["heldout_model_opt_in"] == metrics["heldout_model_opt_in"]
+    assert yaml.safe_load((tmp_path / "real-router" / "base" / "config.yaml").read_text())[
+        "heldout_model_opt_in"] is None
+
+
+def test_heldout_opt_in_keeps_other_modes_osmi_training_rows_and_final_refused(tmp_path):
+    _files(tmp_path)
+    flag = ["--allow-heldout-model", "claude-haiku"]
+    for mode in ("copy_paste", "doc_upload"):  # the freeze's final runs cannot come back this way
+        ev = _haiku_eval(tmp_path, f"haiku-{mode}", mode=mode)
+        proc = _router(tmp_path, f"m-{mode}", "--eval-outcomes", ev, *flag)
+        assert proc.returncode != 0 and "held-out" in proc.stderr
+    osmi = _haiku_eval(tmp_path, "haiku-osmi", item_prefix="asurre_osmi_2017_18:")
+    proc = _router(tmp_path, "osmi", "--eval-outcomes", osmi, *flag)
+    assert proc.returncode != 0 and "held-out-survey" in proc.stderr
+    ev = _haiku_eval(tmp_path, "haiku-ba")
+    # never on the training side, never without --eval-outcomes, never with --final
+    cmd = [c if c != str(tmp_path / "ai.parquet") else ev for c in _cmd(tmp_path)]
+    proc = subprocess.run([*cmd, *flag], cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", check=False)
+    assert proc.returncode != 0 and "held-out" in proc.stderr
+    assert _router(tmp_path, "fin", "--final", "--eval-outcomes", ev, *flag).returncode != 0

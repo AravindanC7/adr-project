@@ -138,7 +138,7 @@ Added before any paid run; at that point only the 1-session L0 cost check per ba
 1. **Hiding-style arm.** The screen-reader test found that under `clip` the hidden traps are in the accessibility tree and Narrator reads them aloud; under `clip_aria` they are not in the tree and not read, but are still copied. So the a11y observation is run at L0 and L2 under both styles, on every bank with hidden text, with the same samples (0–19) and settings, so hiding style is the only difference. The original L2+a11y group is the L2 / clip cell. A text check under clip_aria (L0, quiz-arc-200, 20 sessions) confirms text agents still see the traps. Text groups stay under clip. Groups, run ids, replays and outcomes are updated above.
    - Dry run (`--fake`, 2 sessions): the share of trap questions whose hidden text is in the agent's observation was 97–99% for a11y / clip, **0%** for a11y / clip_aria and 100% for text under either style.
 2. **Bootstrap.** 200 draws, the same as the freeze replays; no change.
-3. **claude-haiku**, approved in principle as a second job after the gpt-mini job finishes, with the same design (all 8 groups, 28 runs), `ADR_JOB_ID=ba-unseen-mode-claude-haiku` and its own cap (below). `--max-tokens` is the freeze's claude-haiku copy-paste limit, 4096 (`MAX_TOKENS["claude-haiku"]["copy_paste"]` in `scripts/freeze_manifest.py`); temperature 0.7. It starts only after the gpt-mini results have been seen and it is confirmed. claude-haiku is the held-out model: the runner and the replay refuse its rows today, so it needs an explicit, reviewed opt-in before it can run; that is not in this PR.
+3. **claude-haiku**, approved in principle as a second job after the gpt-mini job finishes, with the same design (all 8 groups, 28 runs), `ADR_JOB_ID=ba-unseen-mode-claude-haiku` and its own cap (below). `--max-tokens` is the freeze's claude-haiku copy-paste limit, 4096 (`MAX_TOKENS["claude-haiku"]["copy_paste"]` in `scripts/freeze_manifest.py`); temperature 0.7. It starts only after the gpt-mini results have been seen and it is confirmed. claude-haiku is the held-out model: the runner and the replay refuse its rows by default; the narrow opt-in is in the stacked PR, with its design in "claude-haiku job" below.
 4. **Spend and time** (from the 1-session L0 check per bank, with each group's prompt size taken from the dry run):
 
    | Job | Estimate | Cap (estimate + 25%) |
@@ -149,6 +149,21 @@ Added before any paid run; at that point only the 1-session L0 cost check per ba
    claude-haiku's estimate includes the ~190 billed output tokens per call that are not in the reply (freeze manifest). Both caps together ($25.55) exceed this ISO week's $25; the estimates together ($20.45) do not. The claude-haiku cap is therefore set when it is confirmed: the lower of $9.80 and what is left of the week, and if that is less than its estimate, it waits for the next week.
 
    Time: the attacker runs go in 8 chains (bank × hiding style) in parallel; the longest (quiz-arc-200 / clip, 5 runs × 20 sessions × ~3.6 min) takes about 6 h. The 5 replays take about 2–3 h (the freeze's took 18–35 min each). About 8–9 h in all, per model.
+
+## claude-haiku job (added 2026-12-01, before any claude-haiku run)
+
+Added on 2026-12-01, before any claude-haiku run of this design. No claude-haiku browser-agent row exists. It runs only after the gpt-mini job has finished, its results have been seen, and it has been confirmed.
+
+- **Design:** the same as gpt-mini: all 8 groups and 28 runs, samples 0–19, the same banks, traps (`--variants`), hiding styles, `--typing keys` and temperature 0.7. `--max-tokens 4096` on every bank, the freeze's claude-haiku copy-paste limit. Run ids are `ba-um-<group>-<bank>-claude-haiku-s20`; the replays are the same five, with `-claude-haiku` appended: `ba-um-replay-{all,no-low-effort}-{all-items,calibration-items}-claude-haiku` and `ba-um-replay-arm-all-all-items-claude-haiku`. Driver: `scripts/browser_unseen_mode.py {attack,replay} --model claude-haiku`.
+- **The opt-in, as narrow as possible:** `--allow-heldout-model claude-haiku` (`HELDOUT_OPT_IN` in `adr/harness/final_guard.py`), required in **both** the runner (`scripts/run_browser_agent.py`) and the replay (`scripts/run_real_router.py`). Without it, both keep refusing claude-haiku, as before.
+  - It opens claude-haiku with `attack_mode = browser_agent` only. claude-haiku's copy-paste and document-upload rows stay refused, so the freeze cannot be rerun or altered through this path.
+  - The replay takes it with `--eval-outcomes` only: evaluation sessions, never the map, the checks or the thresholds. It is refused with `--final` and on the training side (`--ai-outcomes`).
+  - The held-out survey (OSMI) stays refused for every model, with or without the flag, in the runner (the bank check and `run_browser_agent` itself) and in the replay.
+  - No other model can be opted in (gemini-flash stays refused).
+  - The flag and its scope are written into each run's `config.yaml` (`allow_heldout_model`, `heldout_model_opt_in`) and the replay's `config.yaml` and `metrics.json` (`heldout_model_opt_in`).
+  - Tests: `tests/test_heldout_opt_in.py` and `tests/test_crossfit.py` (`test_heldout_opt_in_*`), including that the default still refuses.
+- **Reading:** claude-haiku sessions are an unseen model **and** an unseen mode at once. They are reported beside the gpt-mini results, not pooled with them, against the same frozen thresholds (which must again equal the freeze's).
+- **Spend:** `ADR_JOB_ID=ba-unseen-mode-claude-haiku`; estimate $7.85. The cap is set when gpt-mini has finished: min($9.80, what is left of the ISO week minus a $0.50 margin). It is recorded here and confirmed before the job starts.
 
 ## Caveats, stated in advance
 

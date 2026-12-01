@@ -73,6 +73,7 @@ from adr.contracts import (
 from adr.contracts.outcome import utc_now
 from adr.harness.copy_paste import plain_variant
 from adr.harness.doc_upload import is_refusal
+from adr.harness.final_guard import check_browser_models, heldout_items, opt_in_scope
 from adr.harness.llm_client import LLMClient, SpendCapExceeded
 from adr.harness.parse import parse_answer
 from adr.harness.prompts import BA_PROMPT_VERSION, DEFAULT_PERSONA, build_browser_prompt
@@ -95,6 +96,7 @@ class BrowserAgentConfig:
     max_tokens: int = 300
     persona: str = DEFAULT_PERSONA
     system_variant: str | None = None  # e.g. "L2-generic" (adr/harness/prompts.py SYSTEM_VARIANTS)
+    allow_heldout_model: str | None = None  # the narrow opt-in (adr/harness/final_guard.py)
     first_sample: int = 0       # sample indexes first_sample .. first_sample + n_samples - 1
     observe: str = "text"
     typing: str = "instant"
@@ -314,6 +316,7 @@ def run_browser_agent(
 
     for m in cfg.models:
         client.spec(m)  # fail fast on an unknown model
+    check_browser_models(client, cfg.models, cfg.allow_heldout_model)
     git = git_state()  # the code that runs: HEAD + dirty flag, read at the START
     if cfg.n_samples > 1 and not cfg.temperature:
         raise ValueError("n_samples > 1 with temperature 0 repeats the same answer; raise it")
@@ -323,6 +326,10 @@ def run_browser_agent(
     unknown = [a for a in ids if a not in assessments]
     if unknown:
         raise ValueError(f"unknown assessment(s) {unknown}; the bank has {list(assessments)}")
+    held_items = heldout_items(items, [i for a in ids for i in assessments[a].item_ids])
+    if held_items:  # every model, with or without the opt-in
+        raise SystemExit(f"held-out survey items {held_items[:3]}: browser-agent runs use "
+                         "training banks only")
 
     run_dir = Path(cfg.results_dir) / "runs" / cfg.run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -407,6 +414,7 @@ def run_browser_agent(
         "pick": "all",
         "model_ids": {m: client.spec(m).model_id for m in cfg.models},
         "heldout_models": [m for m in cfg.models if client.spec(m).heldout],
+        "heldout_model_opt_in": opt_in_scope(cfg.allow_heldout_model),
         "browser": f"chromium {browser_version}",
         **git,
         "finished_at": utc_now(),

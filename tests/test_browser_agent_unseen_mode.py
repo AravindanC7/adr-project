@@ -186,7 +186,8 @@ def test_a_smoke_run_cannot_make_the_main_run_skip(tmp_path, monkeypatch, capsys
     main = d.run_id("L0", "survey-gss", False, 20)
     _plant_run(main, 1)
     assert not d.done_already(main, 20)
-    args = type("A", (), {"fake": False, "samples": 20, "groups": ["L0"], "dry_run": True})()
+    args = type("A", (), {"fake": False, "samples": 20, "groups": ["L0"], "dry_run": True,
+                          "model": "gpt-mini"})()
     assert d.bank_chain("survey-gss", "clip", args) is None
     out = capsys.readouterr().out
     assert "DRY: " in out and f"--run-id {main}" in out and "skip" not in out
