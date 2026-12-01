@@ -156,10 +156,37 @@ def test_every_driver_group_is_its_own_replay_group_and_passes_its_hiding_style(
     assert len(d.eval_files(fake=False)) == 28
     # the replay pools every evaluation session: the primary replays get the text / clip groups only
     reps = d.replays(fake=False)
-    assert len(reps) == 5
+    assert len(reps) == 6
     for rid, _, _, files in reps[:4]:
         assert len(files) == 15 and all("-a11y" not in f and "cliparia" not in f for f in files), rid
-    assert reps[4][0] == "ba-um-replay-arm-all-all-items" and len(reps[4][3]) == 28
+    # the arm compares groups on matched banks only (review of #66)
+    arm = {rid: files for rid, _, _, files in reps[4:]}
+    hidden = arm["ba-um-replay-arm-hidden-banks"]
+    assert len(hidden) == 21 and all(any(b in f for b in d.HIDDEN_TEXT) for f in hidden)
+    assert "ba-um-L2-quiz-arc-200-gpt-mini-s20" in " ".join(hidden)
+    assert not any("survey-" in f or "L0-cliparia" in f for f in hidden)
+    assert sorted(arm["ba-um-replay-arm-arc"]) == sorted(
+        f"results/outcomes/ba-um-{g}-quiz-arc-200-gpt-mini-s20.parquet" for g in ("L0", "L0-cliparia"))
+
+
+def test_fully_refused_sessions_are_counted_per_group(tmp_path, monkeypatch):
+    """A sample with no row in any of its group's banks makes no composite session; the driver
+    counts it per group so the report can add it back as a miss (review of #66)."""
+    import pandas as pd
+
+    d = _driver()
+    monkeypatch.chdir(tmp_path)
+    Path("results/outcomes").mkdir(parents=True)
+    for g, (_, _, _, _, banks) in d.GROUPS.items():
+        for b in banks:
+            rid = d.run_id(g, b, False, 3)
+            # L2g sample 2 refused everything in every bank; L0 sample 1 only on survey-gss
+            keep = [s for s in range(3) if not (g == "L2g" and s == 2)
+                    and not (g == "L0" and s == 1 and b != "survey-gss")]
+            pd.DataFrame({"session_id": [f"{rid}:gpt-mini:{s}" for s in keep]}).to_parquet(
+                f"results/outcomes/{rid}.parquet")
+    absent = d.absent_samples(False, 3)
+    assert absent["L2g"] == [2] and absent["L0"] == [] and absent["L2"] == []
 
 
 def _plant_run(rid: str, n_samples: int) -> None:

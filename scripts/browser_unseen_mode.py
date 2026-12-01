@@ -10,8 +10,10 @@ attack  the 28 attacker runs (9 groups x the plan's banks), one chain per bank a
 replay  the frozen router (tag freeze-2026-11-26d's settings, map, checks and thresholds) on the
         browser-agent sessions through --eval-outcomes. Primary: the text / clip groups (L0, L2,
         L2g), all 44 honest sessions and the 40 non-low-effort ones, each on all items and on the
-        calibration items only (matched to #51's copy-paste / document-upload replay). Arm: every
-        group, all 44 honest sessions, all items. Each replay's thresholds must equal the freeze's.
+        calibration items only (matched to #51's copy-paste / document-upload replay). Arm (all
+        44 honest sessions, all items): every group on the three hidden-text banks, and L0 text
+        clip vs clip_aria on quiz-arc-200. Each replay's thresholds must equal the freeze's.
+        Also writes the fully refused sessions per group (absent_sessions.json).
 
 --fake   offline: the runner's fake model, run ids prefixed "dry-", the fake LLM cache.
 Reads the freeze manifest (results/freeze-2026-11-26d/freeze_manifest.json) for the training
@@ -168,8 +170,14 @@ def cmd_attack(a) -> int:
         return 1
     banks = a.banks or list(BANKS)
     for b in banks:
-        if not (SERVER_BANKS / f"{b}.json").exists() and not a.dry_run:
-            log(f"STOP: no {SERVER_BANKS}/{b}.json; run scripts/make_server_bank.py --bank {b}")
+        path = SERVER_BANKS / f"{b}.json"
+        if not path.exists() and not a.dry_run:
+            log(f"STOP: no {path}; run scripts/make_server_bank.py --bank {b}")
+            return 1
+        # one assessment per bank: session ids are then "<run_id>:<model>:<sample>" with no
+        # ":<assessment_id>" suffix, and the composite join keys each run by its one bank
+        if path.exists() and len(json.loads(path.read_text(encoding="utf-8"))["assessments"]) != 1:
+            log(f"STOP: {path} must hold exactly one assessment")
             return 1
     git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
                          text=True, check=False).stdout.strip()
@@ -186,26 +194,54 @@ def cmd_attack(a) -> int:
 
 
 PRIMARY = ("L0", "L2", "L2g")  # the headline pools the text / clip groups only
+# The hiding-style arm, on matched banks only (review of #66), so no comparison mixes bank sets:
+#   arm-hidden-banks  text (L0, L2, L2g) and a11y (clip, clip_aria) on the three banks with hidden
+#                     text: text vs a11y and a11y clip vs clip_aria
+#   arm-arc           L0 text under clip vs under clip_aria, on quiz-arc-200 (the clip_aria check)
+ARM = {
+    "arm-hidden-banks": (("L0", "L2", "L2g", "L0-a11y", "L2-a11y", "L0-a11y-cliparia",
+                          "L2-a11y-cliparia"), HIDDEN_TEXT),
+    "arm-arc": (("L0", "L0-cliparia"), ("quiz-arc-200",)),
+}
 
 
 def eval_files(fake: bool, groups=tuple(GROUPS), samples: int = SAMPLES,
-               model: str = MODEL) -> list[str]:
+               model: str = MODEL, banks: tuple[str, ...] | None = None) -> list[str]:
     return [f"results/outcomes/{run_id(g, b, fake, samples, model)}.parquet"
-            for g, (_, _, _, _, banks) in GROUPS.items() if g in groups for b in banks]
+            for g, (_, _, _, _, gbanks) in GROUPS.items() if g in groups
+            for b in gbanks if banks is None or b in banks]
 
 
 def replays(fake: bool, samples: int = SAMPLES,
             model: str = MODEL) -> list[tuple[str, str, str, list[str]]]:
     """(run id, honest sessions, items, eval files). The replay pools every evaluation session,
-    so the primary replays take the text / clip groups only; the hiding-style arm is one more
-    replay with every group (all honest sessions, all items), read per group."""
+    so the primary replays take the text / clip groups only, and each arm replay takes groups on
+    one matched bank set (all honest sessions, all items), read per group."""
     pre = "dry-" if fake else ""
     post = "" if model == MODEL else f"-{model}"  # gpt-mini keeps the plan's replay ids
     out = [(f"{pre}ba-um-replay-{who}-{scope}{post}", who, scope,
             eval_files(fake, PRIMARY, samples, model))
            for who in ("all", "no-low-effort") for scope in ("all-items", "calibration-items")]
-    return out + [(f"{pre}ba-um-replay-arm-all-all-items{post}", "all", "all-items",
-                   eval_files(fake, samples=samples, model=model))]
+    return out + [(f"{pre}ba-um-replay-{name}{post}", "all", "all-items",
+                   eval_files(fake, groups, samples, model, banks))
+                  for name, (groups, banks) in ARM.items()]
+
+
+def absent_samples(fake: bool, samples: int = SAMPLES, model: str = MODEL) -> dict[str, list[int]]:
+    """Per group, the samples with no outcome row in ANY of the group's banks (every question
+    refused): they make no composite session, so the replay leaves them out of the denominator.
+    The report adds them back as misses for the lower bound (plan: fully refused sessions)."""
+    import pandas as pd
+
+    out = {}
+    for g, (_, _, _, _, banks) in GROUPS.items():
+        seen: set[int] = set()
+        for b in banks:
+            rid = run_id(g, b, fake, samples, model)
+            sessions = pd.read_parquet(f"results/outcomes/{rid}.parquet", columns=["session_id"])
+            seen |= {int(x.split(":")[2]) for x in sessions["session_id"].unique()}
+        out[g] = sorted(set(range(samples)) - seen)
+    return out
 
 
 def cmd_replay(a) -> int:
@@ -222,6 +258,16 @@ def cmd_replay(a) -> int:
     if short and not a.dry_run:
         log(f"STOP: attacker runs without samples 0..{a.samples - 1}: {short[:3]}")
         return 1
+    if not a.dry_run:
+        absent = absent_samples(a.fake, a.samples, a.model)
+        post = "" if a.model == MODEL else f"-{a.model}"
+        Path("results/browser-agent-unseen-mode").mkdir(parents=True, exist_ok=True)
+        Path(f"results/browser-agent-unseen-mode/absent_sessions{post}.json").write_text(
+            json.dumps({"model": a.model, "samples": a.samples, "fully_refused_by_group": absent},
+                       indent=1),
+            encoding="utf-8")
+        log("fully refused sessions per group (no rows in any bank): "
+            + ", ".join(f"{g} {len(v)}" for g, v in absent.items()))
     stops = []
     for rid, who, scope, files in replays(a.fake, a.samples, a.model):
         if a.only and rid.removeprefix("dry-") not in a.only:

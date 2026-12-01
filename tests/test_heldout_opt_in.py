@@ -112,7 +112,7 @@ def test_driver_gpt_mini_is_unchanged_and_claude_haiku_carries_the_opt_in():
     assert [r[0] for r in d.replays(False)] == [
         "ba-um-replay-all-all-items", "ba-um-replay-all-calibration-items",
         "ba-um-replay-no-low-effort-all-items", "ba-um-replay-no-low-effort-calibration-items",
-        "ba-um-replay-arm-all-all-items"]  # gpt-mini keeps the plan's ids
+        "ba-um-replay-arm-hidden-banks", "ba-um-replay-arm-arc"]  # gpt-mini keeps the plan's ids
     assert all(r[0].endswith("-claude-haiku") for r in d.replays(False, model="claude-haiku"))
     assert d.MODELS["claude-haiku"]["job"] == "ba-unseen-mode-claude-haiku"
 
