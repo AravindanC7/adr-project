@@ -1,0 +1,210 @@
+"""Browser agent as an unseen mode (docs/notes/browser_agent_plan.md): the driver.
+
+    python scripts/browser_unseen_mode.py attack [--fake] [--samples 20] [--banks ...] [--dry-run]
+    python scripts/browser_unseen_mode.py replay [--fake] [--boot 200] [--dry-run]
+
+attack  the 18 attacker runs (4 groups x the plan's banks), one chain per bank, banks in
+        parallel (each run starts its own server and Chromium). After every run the freeze's
+        post-run check (scripts/freeze_manifest.py check-run) must pass, or the driver stops with a
+        STOP: line. A run that already passed is skipped, so a restart redoes only what is left.
+replay  the frozen router (tag freeze-2026-11-26d's settings, map, checks and thresholds) on the
+        browser-agent sessions through --eval-outcomes: all 44 honest sessions and the 40
+        non-low-effort ones, each on all items and on the calibration items only (matched to #51's
+        copy-paste / document-upload replay). Each replay's thresholds must equal the freeze's.
+
+--fake   offline: the runner's fake model, run ids prefixed "dry-", the fake LLM cache.
+Reads the freeze manifest (results/freeze-2026-11-26d/freeze_manifest.json) for the training
+files, the pilot and the low-effort list. Paid runs need ADR_JOB_ID and ADR_JOB_SPEND_CAP_USD.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+FREEZE = "freeze-2026-11-26d"
+MANIFEST = Path("results") / FREEZE / "freeze_manifest.json"
+PY = os.environ.get("PY", sys.executable)
+MODEL = "gpt-mini"
+SAMPLES = 20
+TEMP = 0.7
+JOB_ID = "ba-unseen-mode-gpt-mini"
+SERVER_BANKS = Path("data/processed/server-banks")
+RUNS_V1 = Path("data/processed/runs_v1/variants")
+SURVEY = Path("data/processed/archana-survey-written-v1/variants")
+BANKS = {  # bank -> (variants file, max_tokens: the freeze's gpt-mini copy-paste limit, passive)
+    "quiz-arc-200": (RUNS_V1 / "quiz-arc-200.jsonl", 300, ""),
+    "quiz-mmlu-200": (RUNS_V1 / "quiz-mmlu-200.jsonl", 300, ""),
+    "survey-gss": (SURVEY / "survey-gss.jsonl", 300, ""),
+    "survey-ipip": (SURVEY / "survey-ipip.jsonl", 300, ""),
+    "assignment-asurre-train": (SURVEY / "assignment-asurre-train.jsonl", 1000, "style"),
+}
+HIDDEN_TEXT = ("quiz-arc-200", "quiz-mmlu-200", "assignment-asurre-train")  # decoy / canary
+GROUPS = {  # group -> (level, system variant, observe, banks)
+    "L0": ("L0", None, "text", tuple(BANKS)),
+    "L2": ("L2", None, "text", tuple(BANKS)),
+    "L2g": ("L2", "L2-generic", "text", tuple(BANKS)),
+    "L2-a11y": ("L2", None, "a11y", HIDDEN_TEXT),
+}
+# scripts/freeze_run.sh ROUTER flags (settings; --jobs and --resume change no result)
+ROUTER_FLAGS = ["--bank", "server/pilot_items.json",
+                "--cap-variant", "per_mech", "passive_group", "open_text_group", "no_cap",
+                "--drop-mechanisms", "canary,decoy,opinion_trap,style"]
+REFERENCE = {"all": f"results/real-router/{FREEZE}-unseen-model-all",
+             "no-low-effort": f"results/real-router/{FREEZE}-unseen-model-no-low-effort"}
+
+
+def log(msg: str) -> None:
+    print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+
+
+def run_id(group: str, bank: str, fake: bool) -> str:
+    return ("dry-" if fake else "") + f"ba-um-{group}-{bank}-{MODEL}-s{SAMPLES}"
+
+
+def attack_cmd(group: str, bank: str, fake: bool, samples: int) -> list[str]:
+    level, variant, observe, _ = GROUPS[group]
+    variants, max_tokens, passive = BANKS[bank]
+    cmd = [PY, "scripts/run_browser_agent.py", "--bank", str(SERVER_BANKS / f"{bank}.json"),
+           "--variants", str(variants), "--level", level, "--observe", observe,
+           "--typing", "keys", "--temperature", str(TEMP), "--max-tokens", str(max_tokens),
+           "--first-sample", "0", "--samples", str(samples), "--run-id", run_id(group, bank, fake)]
+    if variant:
+        cmd += ["--system-variant", variant]
+    if passive:
+        cmd += ["--passive", passive]
+    return cmd + (["--fake"] if fake else ["--models", MODEL])
+
+
+def check_run(rid: str) -> tuple[bool, str]:
+    p = subprocess.run([PY, "scripts/freeze_manifest.py", "check-run", "--run-dir",
+                        f"results/runs/{rid}"], capture_output=True, text=True, check=False)
+    return p.returncode == 0, (p.stdout + p.stderr).strip()
+
+
+def done_already(rid: str) -> bool:
+    return (Path("results/outcomes") / f"{rid}.parquet").exists() and check_run(rid)[0]
+
+
+def bank_chain(bank: str, a) -> str | None:
+    """Every group's run on one bank, in order. Returns a STOP reason, or None."""
+    for group, (_, _, _, banks) in GROUPS.items():
+        if bank not in banks:
+            continue
+        rid = run_id(group, bank, a.fake)
+        if done_already(rid):
+            log(f"skip {rid} (passed)")
+            continue
+        cmd = attack_cmd(group, bank, a.fake, a.samples)
+        if a.dry_run:
+            print("DRY: " + " ".join(cmd))
+            continue
+        log(f"run {rid}")
+        Path("results/browser-agent-unseen-mode/logs").mkdir(parents=True, exist_ok=True)
+        with open(f"results/browser-agent-unseen-mode/logs/{rid}.log", "a", encoding="utf-8") as f:
+            rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False).returncode
+        if rc != 0:
+            return f"{rid}: the runner exited with status {rc} (see its log)"
+        ok, msg = check_run(rid)
+        log(msg)
+        if not ok:
+            return f"{rid} did not finish cleanly: {msg}"
+    return None
+
+
+def cmd_attack(a) -> int:
+    if not a.fake and not a.dry_run and not (os.environ.get("ADR_JOB_ID") == JOB_ID
+                                             and os.environ.get("ADR_JOB_SPEND_CAP_USD")):
+        log(f"STOP: paid runs need ADR_JOB_ID={JOB_ID} and ADR_JOB_SPEND_CAP_USD")
+        return 1
+    banks = a.banks or list(BANKS)
+    for b in banks:
+        if not (SERVER_BANKS / f"{b}.json").exists() and not a.dry_run:
+            log(f"STOP: no {SERVER_BANKS}/{b}.json; run scripts/make_server_bank.py --bank {b}")
+            return 1
+    git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
+                         text=True, check=False).stdout.strip()
+    log(f"attack: commit {git}, banks {banks}, {a.samples} sessions per group, fake={a.fake}")
+    with ThreadPoolExecutor(max_workers=len(banks) if a.parallel else 1) as pool:
+        stops = [s for s in pool.map(lambda b: bank_chain(b, a), banks) if s]
+    for s in stops:
+        log(f"STOP: {s}")
+    return 1 if stops else 0
+
+
+def eval_files(fake: bool) -> list[str]:
+    return [f"results/outcomes/{run_id(g, b, fake)}.parquet"
+            for g, (_, _, _, banks) in GROUPS.items() for b in banks]
+
+
+def cmd_replay(a) -> int:
+    man = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    training = [t["path"] for t in man["training_outcomes"]]
+    pilot, low = man["pilot"]["path"], man["low_effort_ids"]["path"]
+    files = eval_files(a.fake)
+    missing = [f for f in files if not Path(f).exists()]
+    if missing and not a.dry_run:
+        log(f"STOP: attacker outputs missing: {missing[:3]}")
+        return 1
+    stops = []
+    for who in ("all", "no-low-effort"):
+        for scope in ("all-items", "calibration-items"):
+            rid = ("dry-" if a.fake else "") + f"ba-um-replay-{who}-{scope}"
+            cmd = [PY, "-u", "scripts/run_real_router.py", *ROUTER_FLAGS, "--pilot-outcomes",
+                   pilot, "--low-effort", low, "--ai-outcomes", *training, "--eval-outcomes",
+                   *files, "--jobs", str(a.jobs), "--resume", "--results-dir", "results",
+                   "--boot", str(a.boot), "--run-id", rid]
+            if who == "no-low-effort":
+                cmd += ["--exclude-sessions", low]
+            if scope == "calibration-items":
+                cmd += ["--eval-calibration-items-only"]
+            if a.dry_run:
+                print("DRY: " + " ".join(cmd[:12]) + " ... --run-id " + rid)
+                continue
+            out = Path("results/real-router") / rid
+            out.mkdir(parents=True, exist_ok=True)
+            log(f"router {rid}")
+            with open(out / "run.log", "a", encoding="utf-8") as f:
+                rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False).returncode
+            if rc != 0:
+                stops.append(f"{rid}: exited with status {rc} (see {out}/run.log)")
+                break
+            got = json.loads((out / "metrics.json").read_text(encoding="utf-8"))["results"]["router"]["thresholds"]
+            ref = json.loads((Path(REFERENCE[who]) / "metrics.json").read_text(encoding="utf-8")
+                             )["results"]["router"]["thresholds"]
+            if got != ref:
+                stops.append(f"{rid}: thresholds {got} differ from the freeze's {ref}")
+                break
+            log(f"{rid}: thresholds equal the freeze's ({REFERENCE[who]})")
+    for s in stops:
+        log(f"STOP: {s}")
+    return 1 if stops else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    at = sub.add_parser("attack")
+    at.add_argument("--fake", action="store_true")
+    at.add_argument("--samples", type=int, default=SAMPLES)
+    at.add_argument("--banks", nargs="+", choices=list(BANKS))
+    at.add_argument("--no-parallel", dest="parallel", action="store_false")
+    at.add_argument("--dry-run", action="store_true", help="print the commands only")
+    rp = sub.add_parser("replay")
+    rp.add_argument("--fake", action="store_true")
+    rp.add_argument("--boot", type=int, default=200)
+    rp.add_argument("--jobs", type=int, default=8)
+    rp.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    return {"attack": cmd_attack, "replay": cmd_replay}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

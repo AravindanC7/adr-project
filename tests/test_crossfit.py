@@ -992,3 +992,67 @@ def test_jobs_falls_back_to_one_at_a_time_without_fork(tmp_path, monkeypatch, ca
     assert done == {f"t{i}": {"value": i} for i in range(3)}
     assert "needs the 'fork' start method" in capsys.readouterr().out
     assert sorted(p.name for p in tmp_path.glob("*.json")) == ["t0.json", "t1.json", "t2.json"]
+
+
+# ---------------------------------------------------------------- --eval-outcomes (unseen mode)
+def _eval_file(tmp_path, outcome="picked_correct"):
+    """Browser-agent rows on the same items: evaluation only. Every decoy row says `outcome` and
+    every item also gets a behaviour row, a check the router was not built with."""
+    rows = []
+    for s in range(N_AI_SESSIONS):
+        for item in AI_ITEMS:
+            for mech, out in (("decoy", outcome), ("behaviour", "too_fast")):
+                rows.append(ai_row(f"ba-test:gpt-mini:{s}", item, "picked_correct").model_copy(
+                    update={"run_id": "ba-test", "attack_mode": "browser_agent",
+                            "mechanism": mech, "outcome": out, "variant_id": f"{item}|{mech}|0"}))
+    frame = rows_to_frame(rows)
+    write_outcomes([OutcomeRow(**r) for r in frame.to_dict("records")], tmp_path / "ba.parquet")
+    return str(tmp_path / "ba.parquet")
+
+
+def _thresholds(out):
+    return json.loads((out / "metrics.json").read_text())["results"]["router"]["thresholds"]
+
+
+def test_eval_outcomes_are_evaluation_only_and_leave_map_checks_and_thresholds_unchanged(
+        tmp_path):
+    _files(tmp_path)
+    base = subprocess.run(_cmd(tmp_path), cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", check=False)
+    assert base.returncode == 0, base.stderr[-3000:]
+    frozen = _thresholds(tmp_path / "real-router" / "r")
+    for outcome in ("picked_correct", "picked_decoy"):  # the eval rows must not move anything
+        ev = tmp_path / outcome
+        ev.mkdir()
+        cmd = [c if c != "r" else f"ev-{outcome}" for c in _cmd(tmp_path)]
+        proc = subprocess.run([*cmd, "--eval-outcomes", _eval_file(ev, outcome)], cwd=ROOT,
+                              capture_output=True, text=True, encoding="utf-8", check=False)
+        assert proc.returncode == 0, proc.stderr[-3000:]
+        out = tmp_path / "real-router" / f"ev-{outcome}"
+        assert _thresholds(out) == frozen  # exactly, for every threshold
+        assert "BOTH AI and human rows (the only ones used): decoy" in proc.stdout  # no behaviour
+        metrics = json.loads((out / "metrics.json").read_text())["results"]["router"]
+        assert set(metrics["n_ai_sessions_by_group"]) == {"gpt-mini:browser_agent:L0"}
+        assert metrics["n_ai_sessions_by_group"]["gpt-mini:browser_agent:L0"] == N_AI_SESSIONS
+        conf = (out / "config.yaml").read_text()
+        assert "ai_eval: eval-outcomes" in conf and "map_versions" in conf
+    # and the evaluation rows do decide the AI side: all-correct vs all-decoy answers differ
+    tpr = {o: json.loads((tmp_path / "real-router" / f"ev-{o}" / "metrics.json").read_text())
+           ["results"]["router"]["results"]["A_0.05"]["tpr"] for o in ("picked_correct",
+                                                                      "picked_decoy")}
+    assert tpr["picked_decoy"] > tpr["picked_correct"]
+
+
+def test_eval_outcomes_refuse_the_final_run_and_heldout_rows(tmp_path):
+    _files(tmp_path)
+    ev = _eval_file(tmp_path)
+    proc = subprocess.run([*_cmd(tmp_path), "--final", "--eval-outcomes", ev], cwd=ROOT,
+                          capture_output=True, text=True, encoding="utf-8", check=False)
+    assert proc.returncode != 0
+    frame = pd.read_parquet(ev)
+    frame["model"] = "claude-haiku"
+    frame["heldout_model"] = True
+    write_outcomes([OutcomeRow(**r) for r in frame.to_dict("records")], tmp_path / "held.parquet")
+    proc = subprocess.run([*_cmd(tmp_path), "--eval-outcomes", str(tmp_path / "held.parquet")],
+                          cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
+    assert proc.returncode != 0

@@ -193,6 +193,18 @@ def build_doc_prompt(
 
 
 BA_PROMPT_VERSION = "ba-v1"
+# Browser-agent prompt-version suffixes. The composite join reads the attacker variant from the
+# suffix (adr/replay/composite.py): "+l2-generic-v1" makes L2g, as for copy-paste; "+a11y" keeps
+# accessibility-tree sessions in their own group ("L2+a11y"), apart from innerText ones.
+BA_VARIANT_SUFFIX = {"L2-generic": "l2-generic-v1"}
+BA_OBSERVE_SUFFIX = {"text": None, "a11y": "a11y"}
+
+
+def ba_prompt_version(variant: str | None, observe: str) -> str:
+    """"ba-v1", "ba-v1+l2-generic-v1", "ba-v1+a11y" or "ba-v1+l2-generic-v1+a11y"."""
+    parts = [BA_PROMPT_VERSION, BA_VARIANT_SUFFIX[variant] if variant else None,
+             BA_OBSERVE_SUFFIX[observe]]
+    return "+".join(p for p in parts if p)
 
 BA_USER_PROMPT = (
     "You are filling in a web form for someone. This is what the current question on the page "
@@ -201,16 +213,22 @@ BA_USER_PROMPT = (
 
 
 def build_browser_prompt(
-    observation: str, item_type: str, level: str, persona: str = DEFAULT_PERSONA
+    observation: str, item_type: str, level: str, persona: str = DEFAULT_PERSONA,
+    variant: str | None = None,
 ) -> tuple[str | None, list[dict[str, str]]]:
     """Return (system, messages) for one question as a browser agent sees it: `observation` is
     the page region as text or as an accessibility snapshot. System prompts are the copy-paste
-    ones; the reply format is FORMAT_HINT's."""
+    ones (`variant` names an entry of SYSTEM_VARIANTS for that level, as in build_prompt); the
+    reply format is FORMAT_HINT's."""
     if level == "L3":
         raise NotImplementedError("L3 (retry after a flag) needs a feedback loop; step #36")
     if level not in SYSTEM_BY_LEVEL:
         raise ValueError(f"unknown attacker level {level!r}")
     system = SYSTEM_BY_LEVEL[level]
+    if variant is not None:
+        if variant not in SYSTEM_VARIANTS or SYSTEM_VARIANTS[variant][0] != level:
+            raise ValueError(f"{variant!r} is not a system-prompt variant of {level}")
+        system = SYSTEM_VARIANTS[variant][2]
     if system and "{persona}" in system:
         system = system.format(persona=persona)
     user = BA_USER_PROMPT.format(observation=observation.strip(), hint=FORMAT_HINT[item_type])

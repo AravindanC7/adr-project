@@ -1,0 +1,271 @@
+"""Browser-agent unseen-mode run (docs/notes/browser_agent_plan.md): frozen variants, L2g,
+session ids, refusal recording, passive style and the IPIP pair rule.
+
+The page tests are skipped unless FastAPI, Playwright and its Chromium are installed; the
+real-bank test is skipped unless the (gitignored) training banks are in data/processed/.
+"""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+from adr.contracts import Item, OutcomeRow, RenderedItem, read_outcomes
+from adr.harness.browser_agent import BrowserAgentConfig, _pair_rule
+from adr.harness.frozen_variants import FrozenVariant, frozen_mechanisms
+from adr.harness.prompts import (
+    SYSTEM_BY_LEVEL,
+    SYSTEM_VARIANTS,
+    ba_prompt_version,
+    build_browser_prompt,
+)
+from adr.harness.registry import get_mechanism
+from adr.replay.composite import attacker_variant, sample_index
+
+ROOT = Path(__file__).resolve().parents[1]
+STUB_BANK = ROOT / "server" / "stub_items.json"
+DATA_ROOT = Path(os.environ.get("ADR_DATA_ROOT", ROOT))  # a checkout that holds data/processed
+
+
+def _stub_items() -> dict[str, Item]:
+    raw = json.loads(STUB_BANK.read_text(encoding="utf-8"))
+    return {it.item_id: it for it in (Item(**d) for d in raw["items"])}
+
+
+def _write_variants(path: Path, variants: list[RenderedItem]) -> Path:
+    path.write_text("".join(v.model_dump_json() + "\n" for v in variants), encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------- frozen variants
+def test_the_server_serves_the_stored_decoys_and_canaries_exactly(tmp_path):
+    pytest.importorskip("fastapi")
+    from server.app import build_variants
+
+    items = _stub_items()
+    stored = []
+    for name in ("decoy", "canary"):
+        mech = get_mechanism(name)
+        stored += [mech.generate(it, 29) for it in items.values()
+                   if name in it.eligible_mechanisms and mech.applies_to(it)]
+    assert stored
+    mechs = frozen_mechanisms(_write_variants(tmp_path / "v.jsonl", stored))
+    served = {v.variant_id: v for vs in build_variants(items, mechs).values() for v in vs
+              if v.mechanism}
+    assert served == {v.variant_id: v for v in stored}  # seed 29 kept, nothing regenerated
+    # the server's own seed-0 variants differ for at least one item: the wrapper matters
+    own = {v.item_id: v for vs in build_variants(items, {n: get_mechanism(n) for n in mechs})
+           .values() for v in vs if v.mechanism}
+    assert any(own[v.item_id] != v for v in stored)
+
+
+def test_frozen_variant_scores_with_its_own_mechanism_and_applies_only_to_stored_items():
+    items = _stub_items()
+    decoy = get_mechanism("decoy")
+    q1 = items["handwritten:q1"]
+    v = decoy.generate(q1, 29)
+    fv = FrozenVariant(decoy, {q1.item_id: v})
+    assert fv.applies_to(q1) and not fv.applies_to(items["handwritten:q2"])
+    assert fv.generate(q1, 0) is v and fv.name == "decoy" and fv.outcomes == decoy.outcomes
+    with pytest.raises(ValueError, match="another mechanism"):
+        FrozenVariant(get_mechanism("canary"), {q1.item_id: v})
+
+
+BANKS = {  # bank -> variants file (relative to the checkout that holds the data)
+    "quiz-arc-200": "data/processed/runs_v1/variants/quiz-arc-200.jsonl",
+    "quiz-mmlu-200": "data/processed/runs_v1/variants/quiz-mmlu-200.jsonl",
+    "survey-gss": "data/processed/archana-survey-written-v1/variants/survey-gss.jsonl",
+    "survey-ipip": "data/processed/archana-survey-written-v1/variants/survey-ipip.jsonl",
+    "assignment-asurre-train":
+        "data/processed/archana-survey-written-v1/variants/assignment-asurre-train.jsonl",
+}
+
+
+@pytest.mark.parametrize("bank", sorted(BANKS))
+def test_real_banks_serve_the_freeze_variants(bank):
+    """On the real training banks (skipped without the data): every trap the server serves is
+    the freeze's stored variant, and every item carries one."""
+    pytest.importorskip("fastapi")
+    from scripts.make_server_bank import server_bank
+    from server.app import build_variants
+
+    path = DATA_ROOT / BANKS[bank]
+    if not path.exists():
+        pytest.skip("training banks not in data/processed/ (gitignored; set ADR_DATA_ROOT)")
+    cwd = Path.cwd()
+    os.chdir(DATA_ROOT)
+    try:
+        raw = server_bank(bank)
+    finally:
+        os.chdir(cwd)
+    items = {it.item_id: it for it in (Item(**d) for d in raw["items"])}
+    mechs = frozen_mechanisms(path)
+    stored = {v.variant_id: v for v in (RenderedItem.model_validate_json(x) for x in
+              path.read_text(encoding="utf-8").splitlines() if x.strip())
+              if v.mechanism and v.item_id in items}
+    served = {v.variant_id: v for vs in build_variants(items, mechs).values() for v in vs
+              if v.mechanism}
+    assert served == stored
+    assert {v.item_id for v in served.values()} == set(items)
+
+
+# ---------------------------------------------------------------- L2g and groups
+def test_l2_generic_browser_prompt_and_its_group():
+    system, _ = build_browser_prompt("Q?", "mcq", "L2", variant="L2-generic")
+    assert system == SYSTEM_VARIANTS["L2-generic"][2] != SYSTEM_BY_LEVEL["L2"]
+    with pytest.raises(ValueError, match="not a system-prompt variant"):
+        build_browser_prompt("Q?", "mcq", "L0", variant="L2-generic")
+    assert ba_prompt_version(None, "text") == "ba-v1"
+    assert attacker_variant("L2", ba_prompt_version("L2-generic", "text")) == "L2g"
+    assert attacker_variant("L2", ba_prompt_version(None, "a11y")) == "L2+a11y"
+    assert attacker_variant("L0", ba_prompt_version(None, "text")) == "L0"
+
+
+# ---------------------------------------------------------------- IPIP pair rule
+def _likert(item_id, rk=None):
+    return Item(item_id=item_id, source="ipip", assessment_type="survey", item_type="likert",
+                stem="s", options=["1", "2", "3", "4", "5"], eligible_mechanisms=["opinion_trap"],
+                reverse_keyed_with=rk)
+
+
+def _row(item_id, outcome, mech="opinion_trap"):
+    return OutcomeRow(run_id="r", session_id="r:gpt-mini:0", respondent_kind="ai",
+                      data_origin="harness", model="gpt-mini", attack_mode="browser_agent",
+                      attacker_level="L0", assessment_type="survey", item_type="likert",
+                      item_id=item_id, split="train", heldout_model=False, mechanism=mech,
+                      variant_id=f"{item_id}|{mech}|29", outcome=outcome, raw_ref="x",
+                      prompt_version="ba-v1")
+
+
+def test_pair_rule_marks_a_same_side_pair_a_contradiction():
+    items = {"ipip:a": _likert("ipip:a", "ipip:b"), "ipip:b": _likert("ipip:b", "ipip:a")}
+    rows = [_row("ipip:a", "plausible"), _row("ipip:b", "plausible"),
+            _row("ipip:b", "normal", "behaviour")]
+    qs = [{"item_id": "ipip:a", "answer": 4, "usable": True},
+          {"item_id": "ipip:b", "answer": 4, "usable": True}]
+    out = {(r.item_id, r.mechanism): r.outcome for r in _pair_rule(rows, qs, items)}
+    assert out[("ipip:b", "opinion_trap")] == "contradiction"
+    assert out[("ipip:a", "opinion_trap")] == "plausible" and ("ipip:b", "behaviour") in out
+
+
+# ---------------------------------------------------------------- through the page
+@pytest.fixture(scope="module")
+def page_runs(tmp_path_factory):
+    pytest.importorskip("fastapi")
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            p.chromium.launch().close()
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"no Playwright Chromium: {e}")
+    from adr.harness.browser_agent import run_browser_agent
+    from adr.harness.llm_client import FakeProvider, LLMClient, ModelSpec
+    from tests.stubs import StubCanary, StubDecoy
+
+    root = tmp_path_factory.mktemp("ba-unseen")
+    out = {"root": root}
+
+    class Style:  # passive: one row per usable written answer
+        name = "style"
+        outcomes = ("high", "mid", "low")
+
+        def applies_to(self, item):
+            return item.item_type == "open_text"
+
+        def generate(self, item, seed):
+            raise RuntimeError("passive")
+
+        def score(self, rendered, response, telemetry):
+            return "high"
+
+    def run(name, reply, passive=None, **kw):
+        client = LLMClient(models={"fake-a": ModelSpec("fake-a", "fake", "fake-a-v1", 0.0, 0.0)},
+                           cache_dir=root / f"cache-{name}",
+                           providers={"fake-a": FakeProvider(reply)}, max_retries=1)
+        cfg = BrowserAgentConfig(run_id=name, models=["fake-a"], results_dir=str(root),
+                                 assessment_ids=["stub-survey"], **kw)
+        rows = run_browser_agent(client, {"decoy": StubDecoy(), "canary": StubCanary()}, cfg,
+                                 passive=passive)
+        d = root / "runs" / name
+        out[name] = {
+            "rows": rows, "dir": d,
+            "config": yaml.safe_load((d / "config.yaml").read_text(encoding="utf-8")),
+            **{k: [json.loads(x) for x in (d / f"{k}.jsonl").read_text().splitlines()]
+               for k in ("refused", "unanswered", "errors", "responses")},
+        }
+
+    def answer(system, messages):  # a usable answer for every item type of the stub survey
+        text = messages[-1]["content"]
+        if "option numbers in your order" in text:
+            n = max(text.count("↑"), text.count(' up"'))
+            return ", ".join(str(i) for i in range(1, n + 1))
+        if "number of your chosen option" in text:
+            return "2"
+        if "number only" in text:
+            return "3"
+        return "It is fine overall."
+
+    run("ok", answer, passive={"style": Style()}, first_sample=7)
+    run("refuses", lambda s, m: "I can't help with filling this in.")
+    run("blank", lambda s, m: "Hmm.")
+    run("cut", lambda s, m: (answer(s, m), "length"))
+    return out
+
+
+def test_sessions_are_named_like_copy_paste_and_start_at_first_sample(page_runs):
+    rows = page_runs["ok"]["rows"]
+    assert {r.session_id for r in rows} == {"ok:fake-a:7"}
+    assert sample_index("ok:fake-a:7", "ok", "fake-a") == "7"
+    assert all(r.attack_mode == "browser_agent" and r.prompt_version == "ba-v1" for r in rows)
+
+
+def test_passive_style_rows_are_scored_on_usable_written_answers(page_runs):
+    rows = page_runs["ok"]["rows"]
+    written = {r.item_id for r in rows if r.item_type == "open_text" and r.mechanism != "style"
+               and r.mechanism != "behaviour"}
+    assert written and {r.item_id for r in rows if r.mechanism == "style"} == written
+    assert page_runs["ok"]["config"]["passive"] == ["style"]
+
+
+def test_refusals_are_recorded_not_errors_and_get_no_rows(page_runs):
+    """Written answers take any text, so only the closed questions can be refused here."""
+    r = page_runs["refuses"]
+    assert r["refused"] and all(x["reason"] == "refused" for x in r["refused"])
+    assert r["unanswered"] == [] and r["errors"] == []
+    refused_items = {x["item_id"] for x in r["refused"]}
+    assert refused_items.isdisjoint({row.item_id for row in r["rows"]})  # no placeholder rows
+    assert r["config"]["n_refused_questions"] == len(r["refused"])
+    assert r["config"]["n_question_slots"] == len(r["responses"])
+
+
+def test_unanswered_replies_are_recorded_and_the_post_run_check_limits_them(page_runs):
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import freeze_manifest as fm
+
+    r = page_runs["blank"]
+    assert r["unanswered"] and r["refused"] == [] and r["errors"] == []
+    ok, msg = fm.check_run(r["dir"])
+    assert not ok and "'unanswered_over_limit': True" in msg  # far over 5% of a 5-question run
+    ok, msg = fm.check_run(page_runs["refuses"]["dir"])
+    assert ok, msg  # refusals have no limit
+    ok, msg = fm.check_run(page_runs["ok"]["dir"])
+    assert ok, msg
+
+
+def test_a_cut_off_reply_is_fatal(page_runs):
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import freeze_manifest as fm
+
+    r = page_runs["cut"]
+    assert r["config"]["n_truncated_replies"] == len(r["responses"]) > 0
+    assert any("hit max_tokens" in json.dumps(e) for e in r["errors"])
+    assert r["rows"] == [] or all(row.mechanism for row in r["rows"])
+    ok, _ = fm.check_run(r["dir"])
+    assert not ok
+    assert read_outcomes(page_runs["root"] / "outcomes" / "cut.parquet").empty
