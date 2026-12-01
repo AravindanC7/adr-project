@@ -121,6 +121,45 @@ def test_l2_generic_browser_prompt_and_its_group():
     assert attacker_variant("L2", ba_prompt_version("L2-generic", "text")) == "L2g"
     assert attacker_variant("L2", ba_prompt_version(None, "a11y")) == "L2+a11y"
     assert attacker_variant("L0", ba_prompt_version(None, "text")) == "L0"
+    assert attacker_variant("L2", ba_prompt_version(None, "a11y", "clip_aria")) == "L2+a11y+clip-aria"
+    assert attacker_variant("L0", ba_prompt_version(None, "text", "clip_aria")) == "L0+clip-aria"
+
+
+def _driver():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "browser_unseen_mode", Path(__file__).resolve().parents[1] / "scripts/browser_unseen_mode.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_every_driver_group_is_its_own_replay_group_and_passes_its_hiding_style():
+    """Sessions that differ only in hiding style must never join into one composite session."""
+    d = _driver()
+    variants = {g: attacker_variant(lv, ba_prompt_version(v, obs, hide))
+                for g, (lv, v, obs, hide, _) in d.GROUPS.items()}
+    assert len(set(variants.values())) == len(variants), variants
+    assert variants["L2-a11y"] == "L2+a11y" and variants["L2g"] == "L2g"
+    for g, (_, _, obs, hide, banks) in d.GROUPS.items():
+        for b in banks:
+            cmd = d.attack_cmd(g, b, fake=True, samples=2)
+            assert cmd[cmd.index("--hide") + 1] == hide
+            assert cmd[cmd.index("--observe") + 1] == obs
+            assert cmd[cmd.index("--first-sample") + 1] == "0"
+    # text groups keep the freeze's / pilot's clip; the arm pairs clip with clip_aria per bank
+    text_hides = {g: h for g, (_, _, o, h, _) in d.GROUPS.items() if o == "text"}
+    assert text_hides == {"L0": "clip", "L2": "clip", "L2g": "clip", "L0-cliparia": "clip_aria"}
+    for lv in ("L0", "L2"):
+        assert d.GROUPS[f"{lv}-a11y"][4] == d.GROUPS[f"{lv}-a11y-cliparia"][4] == d.HIDDEN_TEXT
+    assert len(d.eval_files(fake=False)) == 28
+    # the replay pools every evaluation session: the primary replays get the text / clip groups only
+    reps = d.replays(fake=False)
+    assert len(reps) == 5
+    for rid, _, _, files in reps[:4]:
+        assert len(files) == 15 and all("-a11y" not in f and "cliparia" not in f for f in files), rid
+    assert reps[4][0] == "ba-um-replay-arm-all-all-items" and len(reps[4][3]) == 28
 
 
 # ---------------------------------------------------------------- IPIP pair rule

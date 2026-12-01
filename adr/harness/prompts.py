@@ -195,15 +195,19 @@ def build_doc_prompt(
 BA_PROMPT_VERSION = "ba-v1"
 # Browser-agent prompt-version suffixes. The composite join reads the attacker variant from the
 # suffix (adr/replay/composite.py): "+l2-generic-v1" makes L2g, as for copy-paste; "+a11y" keeps
-# accessibility-tree sessions in their own group ("L2+a11y"), apart from innerText ones.
+# accessibility-tree sessions in their own group ("L2+a11y"), apart from innerText ones;
+# "+clip-aria" / "+clear" keep each hiding style in its own group too ("L2+a11y+clip-aria"), so
+# sessions that differ only in how the page hides traps are never joined into one composite.
+# clip (the freeze's and the pilot's style) adds nothing.
 BA_VARIANT_SUFFIX = {"L2-generic": "l2-generic-v1"}
 BA_OBSERVE_SUFFIX = {"text": None, "a11y": "a11y"}
+BA_HIDE_SUFFIX = {"clip": None, "clip_aria": "clip-aria", "clear": "clear"}
 
 
-def ba_prompt_version(variant: str | None, observe: str) -> str:
-    """"ba-v1", "ba-v1+l2-generic-v1", "ba-v1+a11y" or "ba-v1+l2-generic-v1+a11y"."""
+def ba_prompt_version(variant: str | None, observe: str, hide: str = "clip") -> str:
+    """"ba-v1", "ba-v1+l2-generic-v1", "ba-v1+a11y", "ba-v1+a11y+clip-aria", ..."""
     parts = [BA_PROMPT_VERSION, BA_VARIANT_SUFFIX[variant] if variant else None,
-             BA_OBSERVE_SUFFIX[observe]]
+             BA_OBSERVE_SUFFIX[observe], BA_HIDE_SUFFIX[hide]]
     return "+".join(p for p in parts if p)
 
 BA_USER_PROMPT = (

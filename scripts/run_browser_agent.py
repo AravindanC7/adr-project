@@ -148,7 +148,7 @@ def main() -> None:
         observe=args.observe, typing=args.typing, hide=args.hide,
         system_variant=args.system_variant, first_sample=args.first_sample,
         max_tokens=args.max_tokens,
-        prompt_version=ba_prompt_version(args.system_variant, args.observe),
+        prompt_version=ba_prompt_version(args.system_variant, args.observe, args.hide),
     )
     rows = run_browser_agent(client, mechanisms, cfg, bank_path=args.bank, passive=passive)
 

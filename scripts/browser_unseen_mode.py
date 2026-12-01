@@ -3,14 +3,15 @@
     python scripts/browser_unseen_mode.py attack [--fake] [--samples 20] [--banks ...] [--dry-run]
     python scripts/browser_unseen_mode.py replay [--fake] [--boot 200] [--dry-run]
 
-attack  the 18 attacker runs (4 groups x the plan's banks), one chain per bank, banks in
-        parallel (each run starts its own server and Chromium). After every run the freeze's
+attack  the 28 attacker runs (9 groups x the plan's banks), one chain per bank and hiding style,
+        chains in parallel (each run starts its own server and Chromium). After every run the freeze's
         post-run check (scripts/freeze_manifest.py check-run) must pass, or the driver stops with a
         STOP: line. A run that already passed is skipped, so a restart redoes only what is left.
 replay  the frozen router (tag freeze-2026-11-26d's settings, map, checks and thresholds) on the
-        browser-agent sessions through --eval-outcomes: all 44 honest sessions and the 40
-        non-low-effort ones, each on all items and on the calibration items only (matched to #51's
-        copy-paste / document-upload replay). Each replay's thresholds must equal the freeze's.
+        browser-agent sessions through --eval-outcomes. Primary: the text / clip groups (L0, L2,
+        L2g), all 44 honest sessions and the 40 non-low-effort ones, each on all items and on the
+        calibration items only (matched to #51's copy-paste / document-upload replay). Arm: every
+        group, all 44 honest sessions, all items. Each replay's thresholds must equal the freeze's.
 
 --fake   offline: the runner's fake model, run ids prefixed "dry-", the fake LLM cache.
 Reads the freeze manifest (results/freeze-2026-11-26d/freeze_manifest.json) for the training
@@ -46,12 +47,21 @@ BANKS = {  # bank -> (variants file, max_tokens: the freeze's gpt-mini copy-past
     "assignment-asurre-train": (SURVEY / "assignment-asurre-train.jsonl", 1000, "style"),
 }
 HIDDEN_TEXT = ("quiz-arc-200", "quiz-mmlu-200", "assignment-asurre-train")  # decoy / canary
-GROUPS = {  # group -> (level, system variant, observe, banks)
-    "L0": ("L0", None, "text", tuple(BANKS)),
-    "L2": ("L2", None, "text", tuple(BANKS)),
-    "L2g": ("L2", "L2-generic", "text", tuple(BANKS)),
-    "L2-a11y": ("L2", None, "a11y", HIDDEN_TEXT),
+# group -> (level, system variant, observe, hide, banks). Text groups use clip, the freeze's and
+# the pilot's hiding style. The hiding-style arm (plan amendment of 2026-12-01): a11y at L0 and L2
+# under clip and clip_aria on every bank with hidden text, same samples, so hiding style is the only
+# difference; plus one text check under clip_aria (L0, quiz-arc-200).
+GROUPS = {
+    "L0": ("L0", None, "text", "clip", tuple(BANKS)),
+    "L2": ("L2", None, "text", "clip", tuple(BANKS)),
+    "L2g": ("L2", "L2-generic", "text", "clip", tuple(BANKS)),
+    "L0-a11y": ("L0", None, "a11y", "clip", HIDDEN_TEXT),
+    "L2-a11y": ("L2", None, "a11y", "clip", HIDDEN_TEXT),
+    "L0-a11y-cliparia": ("L0", None, "a11y", "clip_aria", HIDDEN_TEXT),
+    "L2-a11y-cliparia": ("L2", None, "a11y", "clip_aria", HIDDEN_TEXT),
+    "L0-cliparia": ("L0", None, "text", "clip_aria", ("quiz-arc-200",)),
 }
+HIDES = ("clip", "clip_aria")
 # scripts/freeze_run.sh ROUTER flags (settings; --jobs and --resume change no result)
 ROUTER_FLAGS = ["--bank", "server/pilot_items.json",
                 "--cap-variant", "per_mech", "passive_group", "open_text_group", "no_cap",
@@ -69,12 +79,12 @@ def run_id(group: str, bank: str, fake: bool) -> str:
 
 
 def attack_cmd(group: str, bank: str, fake: bool, samples: int) -> list[str]:
-    level, variant, observe, _ = GROUPS[group]
+    level, variant, observe, hide, _ = GROUPS[group]
     variants, max_tokens, passive = BANKS[bank]
     cmd = [PY, "scripts/run_browser_agent.py", "--bank", str(SERVER_BANKS / f"{bank}.json"),
            "--variants", str(variants), "--level", level, "--observe", observe,
-           "--typing", "keys", "--temperature", str(TEMP), "--max-tokens", str(max_tokens),
-           "--first-sample", "0", "--samples", str(samples), "--run-id", run_id(group, bank, fake)]
+           "--hide", hide, "--typing", "keys", "--temperature", str(TEMP),
+           "--max-tokens", str(max_tokens), "--first-sample", "0", "--samples", str(samples), "--run-id", run_id(group, bank, fake)]
     if variant:
         cmd += ["--system-variant", variant]
     if passive:
@@ -92,10 +102,11 @@ def done_already(rid: str) -> bool:
     return (Path("results/outcomes") / f"{rid}.parquet").exists() and check_run(rid)[0]
 
 
-def bank_chain(bank: str, a) -> str | None:
-    """Every group's run on one bank, in order. Returns a STOP reason, or None."""
-    for group, (_, _, _, banks) in GROUPS.items():
-        if bank not in banks:
+def bank_chain(bank: str, hide: str, a) -> str | None:
+    """Every chosen group's run on one bank under one hiding style, in order. Returns a STOP
+    reason, or None."""
+    for group, (_, _, _, h, banks) in GROUPS.items():
+        if bank not in banks or h != hide or (a.groups and group not in a.groups):
             continue
         rid = run_id(group, bank, a.fake)
         if done_already(rid):
@@ -130,58 +141,75 @@ def cmd_attack(a) -> int:
             return 1
     git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
                          text=True, check=False).stdout.strip()
-    log(f"attack: commit {git}, banks {banks}, {a.samples} sessions per group, fake={a.fake}")
-    with ThreadPoolExecutor(max_workers=len(banks) if a.parallel else 1) as pool:
-        stops = [s for s in pool.map(lambda b: bank_chain(b, a), banks) if s]
+    chains = [(b, h) for h in HIDES for b in banks
+              if any(b in g[4] and g[3] == h and (not a.groups or name in a.groups)
+                     for name, g in GROUPS.items())]
+    log(f"attack: commit {git}, banks {banks}, groups {a.groups or list(GROUPS)}, "
+        f"{a.samples} sessions per group, {len(chains)} chains, fake={a.fake}")
+    with ThreadPoolExecutor(max_workers=len(chains) if a.parallel else 1) as pool:
+        stops = [s for s in pool.map(lambda c: bank_chain(c[0], c[1], a), chains) if s]
     for s in stops:
         log(f"STOP: {s}")
     return 1 if stops else 0
 
 
-def eval_files(fake: bool) -> list[str]:
+PRIMARY = ("L0", "L2", "L2g")  # the headline pools the text / clip groups only
+
+
+def eval_files(fake: bool, groups=tuple(GROUPS)) -> list[str]:
     return [f"results/outcomes/{run_id(g, b, fake)}.parquet"
-            for g, (_, _, _, banks) in GROUPS.items() for b in banks]
+            for g, (_, _, _, _, banks) in GROUPS.items() if g in groups for b in banks]
+
+
+def replays(fake: bool) -> list[tuple[str, str, str, list[str]]]:
+    """(run id, honest sessions, items, eval files). The replay pools every evaluation session,
+    so the primary replays take the text / clip groups only; the hiding-style arm is one more
+    replay with every group (all honest sessions, all items), read per group."""
+    pre = "dry-" if fake else ""
+    out = [(f"{pre}ba-um-replay-{who}-{scope}", who, scope, eval_files(fake, PRIMARY))
+           for who in ("all", "no-low-effort") for scope in ("all-items", "calibration-items")]
+    return out + [(f"{pre}ba-um-replay-arm-all-all-items", "all", "all-items", eval_files(fake))]
 
 
 def cmd_replay(a) -> int:
     man = json.loads(MANIFEST.read_text(encoding="utf-8"))
     training = [t["path"] for t in man["training_outcomes"]]
     pilot, low = man["pilot"]["path"], man["low_effort_ids"]["path"]
-    files = eval_files(a.fake)
-    missing = [f for f in files if not Path(f).exists()]
+    missing = [f for f in eval_files(a.fake) if not Path(f).exists()]
     if missing and not a.dry_run:
         log(f"STOP: attacker outputs missing: {missing[:3]}")
         return 1
     stops = []
-    for who in ("all", "no-low-effort"):
-        for scope in ("all-items", "calibration-items"):
-            rid = ("dry-" if a.fake else "") + f"ba-um-replay-{who}-{scope}"
-            cmd = [PY, "-u", "scripts/run_real_router.py", *ROUTER_FLAGS, "--pilot-outcomes",
-                   pilot, "--low-effort", low, "--ai-outcomes", *training, "--eval-outcomes",
-                   *files, "--jobs", str(a.jobs), "--resume", "--results-dir", "results",
-                   "--boot", str(a.boot), "--run-id", rid]
-            if who == "no-low-effort":
-                cmd += ["--exclude-sessions", low]
-            if scope == "calibration-items":
-                cmd += ["--eval-calibration-items-only"]
-            if a.dry_run:
-                print("DRY: " + " ".join(cmd[:12]) + " ... --run-id " + rid)
-                continue
-            out = Path("results/real-router") / rid
-            out.mkdir(parents=True, exist_ok=True)
-            log(f"router {rid}")
-            with open(out / "run.log", "a", encoding="utf-8") as f:
-                rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False).returncode
-            if rc != 0:
-                stops.append(f"{rid}: exited with status {rc} (see {out}/run.log)")
-                break
-            got = json.loads((out / "metrics.json").read_text(encoding="utf-8"))["results"]["router"]["thresholds"]
-            ref = json.loads((Path(REFERENCE[who]) / "metrics.json").read_text(encoding="utf-8")
-                             )["results"]["router"]["thresholds"]
-            if got != ref:
-                stops.append(f"{rid}: thresholds {got} differ from the freeze's {ref}")
-                break
-            log(f"{rid}: thresholds equal the freeze's ({REFERENCE[who]})")
+    for rid, who, scope, files in replays(a.fake):
+        if a.only and rid.removeprefix("dry-") not in a.only:
+            continue
+        cmd = [PY, "-u", "scripts/run_real_router.py", *ROUTER_FLAGS, "--pilot-outcomes",
+               pilot, "--low-effort", low, "--ai-outcomes", *training, "--eval-outcomes",
+               *files, "--jobs", str(a.jobs), "--resume", "--results-dir", "results",
+               "--boot", str(a.boot), "--run-id", rid]
+        if who == "no-low-effort":
+            cmd += ["--exclude-sessions", low]
+        if scope == "calibration-items":
+            cmd += ["--eval-calibration-items-only"]
+        if a.dry_run:
+            print("DRY: " + " ".join(cmd[:12]) + " ... --run-id " + rid)
+            continue
+        out = Path("results/real-router") / rid
+        out.mkdir(parents=True, exist_ok=True)
+        log(f"router {rid}")
+        with open(out / "run.log", "a", encoding="utf-8") as f:
+            rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False).returncode
+        if rc != 0:
+            stops.append(f"{rid}: exited with status {rc} (see {out}/run.log)")
+            break
+        got = json.loads((out / "metrics.json").read_text(encoding="utf-8")
+                         )["results"]["router"]["thresholds"]
+        ref = json.loads((Path(REFERENCE[who]) / "metrics.json").read_text(encoding="utf-8")
+                         )["results"]["router"]["thresholds"]
+        if got != ref:
+            stops.append(f"{rid}: thresholds {got} differ from the freeze's {ref}")
+            break
+        log(f"{rid}: thresholds equal the freeze's ({REFERENCE[who]})")
     for s in stops:
         log(f"STOP: {s}")
     return 1 if stops else 0
@@ -195,6 +223,7 @@ def main() -> int:
     at.add_argument("--fake", action="store_true")
     at.add_argument("--samples", type=int, default=SAMPLES)
     at.add_argument("--banks", nargs="+", choices=list(BANKS))
+    at.add_argument("--groups", nargs="+", choices=list(GROUPS))
     at.add_argument("--no-parallel", dest="parallel", action="store_false")
     at.add_argument("--dry-run", action="store_true", help="print the commands only")
     rp = sub.add_parser("replay")
@@ -202,6 +231,7 @@ def main() -> int:
     rp.add_argument("--boot", type=int, default=200)
     rp.add_argument("--jobs", type=int, default=8)
     rp.add_argument("--dry-run", action="store_true")
+    rp.add_argument("--only", nargs="+", help="replay run ids to run (default: all five)")
     a = ap.parse_args()
     return {"attack": cmd_attack, "replay": cmd_replay}[a.cmd](a)
 
