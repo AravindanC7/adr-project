@@ -1,6 +1,6 @@
 # Browser agent as an unseen mode: plan (written before any paid run)
 
-**Status: plan, not run.** This plan is written and committed before any paid run. It is exploratory and comes after the freeze (tag `freeze-2026-11-26d`). It does not change the freeze or its results. The freeze plan is `docs/notes/freeze_plan.md`.
+**Status: plan, not run.** This plan is written and committed before any paid run. **Amended on 2026-12-01, before any paid run** (only the 1-session L0 cost check had run): the hiding-style arm, the bootstrap check and the claude-haiku job; see "Amendment of 2026-12-01" below. It is exploratory and comes after the freeze (tag `freeze-2026-11-26d`). It does not change the freeze or its results. The freeze plan is `docs/notes/freeze_plan.md`.
 
 ## Question
 
@@ -18,23 +18,33 @@ The browser agent is a third held-out test of the **frozen** router, alongside t
 - **Traps:** the freeze's own stored variants, served unchanged (`--variants`, `adr/harness/frozen_variants.py`). These are the seed-29 decoys, canaries and opinion traps, the same ones the copy-paste and document-upload attackers saw. The server serves every item with its trap (`pick=all`).
 - **Groups, 20 sessions each (samples 0–19, as in the freeze):**
 
-  | Group | Level | Prompt | Observation | Banks |
-  |---|---|---|---|---|
-  | L0 | L0 | naive | text (innerText) | all five |
-  | L2 | L2 | informed | text | all five |
-  | L2g | L2 | L2-generic (`--system-variant L2-generic`) | text | all five |
-  | L2+a11y | L2 | informed | accessibility snapshot | the banks with hidden text: quiz-arc-200, quiz-mmlu-200, assignment-asurre-train |
+  | Group | Level | Prompt | Observation | Hiding | Banks | Replay group |
+  |---|---|---|---|---|---|---|
+  | L0 | L0 | naive | text (innerText) | clip | all five | `L0` |
+  | L2 | L2 | informed | text | clip | all five | `L2` |
+  | L2g | L2 | L2-generic (`--system-variant L2-generic`) | text | clip | all five | `L2g` |
+  | L0-a11y | L0 | naive | accessibility snapshot | clip | hidden text* | `L0+a11y` |
+  | L2-a11y | L2 | informed | accessibility snapshot | clip | hidden text* | `L2+a11y` |
+  | L0-a11y-cliparia | L0 | naive | accessibility snapshot | clip_aria | hidden text* | `L0+a11y+clip-aria` |
+  | L2-a11y-cliparia | L2 | informed | accessibility snapshot | clip_aria | hidden text* | `L2+a11y+clip-aria` |
+  | L0-cliparia | L0 | naive | text | clip_aria | quiz-arc-200 | `L0+clip-aria` |
+
+  \* the banks with hidden text: quiz-arc-200, quiz-mmlu-200, assignment-asurre-train.
+
+  The first four rows of the original plan are L0, L2, L2g and L2-a11y; the other four groups are the hiding-style arm (amendment below).
 
 - **Attacker settings:**
   - `--typing keys`;
   - temperature 0.7, as in the freeze's attacker runs (`TEMP` in `scripts/freeze_run.sh`; gpt-mini copy-paste training runs);
-  - the page hides trap text with `clip`, the pilot's setting (`scripts/run_pilot.ps1`; see `ADR_HIDE` in `server/app.py`);
+  - the page hides trap text with `clip`, the pilot's setting (`scripts/run_pilot.ps1`; see `ADR_HIDE` in `server/app.py`), except in the clip_aria groups of the hiding-style arm (`--hide clip_aria`);
   - `--max-tokens` from the freeze's gpt-mini copy-paste limits (`MAX_TOKENS["gpt-mini"]` in `scripts/freeze_manifest.py`: "unchanged: the training runs' limits"). That is **300** for quiz-arc-200, quiz-mmlu-200, survey-gss and survey-ipip, and **1000** for assignment-asurre-train (`BANKS` in `scripts/run_survey_banks.py`).
   - The shared LLM cache is used, so the weekly spend ledger stays whole. Every session has its own sample index, so its calls are new. Pilot calls ran at L1, so they cannot be reused by this run.
-- **Run ids:** `ba-um-<group>-<bank>-gpt-mini-s20`, with group `L0`, `L2`, `L2g` or `L2-a11y`. For example, `ba-um-L2g-quiz-arc-200-gpt-mini-s20`. There are 18 runs in all.
+- **Run ids:** `ba-um-<group>-<bank>-gpt-mini-s20`, with the group names above. For example, `ba-um-L2g-quiz-arc-200-gpt-mini-s20`. There are 28 runs in all (15 text clip, 12 a11y, 1 text clip_aria).
+- **Replay groups:** the composite join reads the group from `prompt_version` (`ba_prompt_version` in `adr/harness/prompts.py`): `+a11y` for the accessibility snapshot and `+clip-aria` for clip_aria, nothing for clip. Sessions that differ only in observation or hiding style are never joined into one composite session (test: `test_every_driver_group_is_its_own_replay_group_and_passes_its_hiding_style`). `prompt_version` is also in the LLM cache key, so the text clip_aria check makes its own calls rather than reusing the L0 text replies, even where the page text is the same.
+- **Order:** `scripts/browser_unseen_mode.py attack` runs one chain per bank and hiding style (8 chains), in parallel.
 - **Spend:**
   - `ADR_JOB_ID=ba-unseen-mode-gpt-mini`.
-  - `ADR_JOB_SPEND_CAP_USD` is the Step 2 estimate plus 25%. It will be recorded here before the main run, within this ISO week's $25.
+  - `ADR_JOB_SPEND_CAP_USD` is the Step 2 estimate plus 25%: **$15.75** for gpt-mini (amendment of 2026-12-01), within this ISO week's $25.
   - A spend-cap stop is fatal (`check_run`).
 - **Commit:** the run records its git commit in every run's `config.yaml`. The router replays record it in `inputs.txt`.
 
@@ -51,9 +61,13 @@ The browser-agent rows go in through `--eval-outcomes` (`scripts/run_real_router
 - they never choose the checks;
 - rows of checks the router was not built with (behaviour) give no evidence.
 
+**Replays** (`scripts/browser_unseen_mode.py replay`, 200 bootstrap draws, as in every freeze replay: `n_boot: 200` in the `freeze-2026-11-26d-*` configs, `scripts/freeze_run.sh`). A replay pools every evaluation session it is given, so:
+- **primary** (4 replays): the text / clip groups only (L0, L2, L2g; 15 outcome files), with all 44 honest sessions and the 40 non-low-effort ones, each on all items and on calibration items only: `ba-um-replay-{all,no-low-effort}-{all-items,calibration-items}`;
+- **hiding-style arm** (1 replay): all 8 groups (28 files), all 44 honest sessions, all items: `ba-um-replay-arm-all-all-items`, read per group.
+
 **Check:** the thresholds of each replay must equal the freeze's runs with the same honest sessions exactly:
 - `freeze-2026-11-26d-unseen-model-all`: A_0.05 = 0.00777, A_0.01 = 0.951;
-- `freeze-2026-11-26d-unseen-model-no-low-effort`: A_0.05 = 0.0170, A_0.01 = 0.541.
+- `freeze-2026-11-26d-unseen-model-no-low-effort`: A_0.05 = 0.0165, A_0.01 = 0.541 (the original plan said 0.0170, a typo corrected in the amendment of 2026-12-01; the check compares the stored values exactly).
 
 Any difference stops the analysis. There is no tuning of any kind.
 
@@ -70,7 +84,7 @@ Each question is one call. Its reply is used if it parses (`adr/harness/parse.py
 - The page still needs an answer to move on, so it gets a neutral placeholder. The placeholder gets **no** outcome row and no passive row.
 - Each run must pass `scripts/freeze_manifest.py check-run`. A failing run stops the driver, which prints a `STOP:` line, and it is reported. Nothing is resampled.
 - **Fully refused sessions:** a sample whose documents were all refused has no rows. It is reported separately and never counted as a detection or a miss. Here, a "document" means a bank's session.
-- **Missing checks:** the router replay lists missing checks per group (`missing_keys.csv`). The L2+a11y group has no survey banks, so its opinion-trap checks are missing by design.
+- **Missing checks:** the router replay lists missing checks per group (`missing_keys.csv`). The a11y groups and the text clip_aria check have no survey banks, so their opinion-trap checks are missing by design.
 
 ## Outcomes
 
@@ -84,6 +98,13 @@ Each question is one call. Its reply is used if it parses (`adr/harness/parse.py
 - honest pauses and checks per honest session (the frozen honest side, unchanged);
 - leave-one-check-out on these sessions (`leave_one_out.csv`);
 - text vs a11y at L2 on the three banks with hidden text, compared with the L2 text sessions on the same three banks.
+
+**Hiding style (arm added 2026-12-01):** TPR at A_0.05 and A_0.01 (95% CIs), and which checks fired (the rate of each flagging outcome per check), by observation (text / a11y) × hiding (clip / clip_aria):
+- a11y × clip vs a11y × clip_aria, at L0 and at L2, on the three banks with hidden text (same samples, so hiding style is the only difference);
+- text × clip (the L0 group on quiz-arc-200) vs text × clip_aria (L0-cliparia), to confirm text agents still see the traps under clip_aria;
+- per group, the share of trap questions whose hidden text appears in the agent's observation (computed by code; no text is shown).
+
+Honest false-pause rates for screen-reader users are **unmeasured**: the pilot's honest sessions did not use screen readers, and the screen-reader test (Narrator) shows that under clip the hidden traps are read aloud. The table says so.
 
 **Behaviour, descriptive only:** the frozen map has no AI behaviour cells, so behaviour can never count as evidence here. The report gives too_fast, paste and normal shares per group, beside the pilot's honest rates (aggregate counts only). Behaviour depends on typing mode and on model latency: a cached reply scores too_fast.
 
@@ -102,12 +123,32 @@ Which checks fired, per mode, comes from the outcome tables on all items: the ra
 - the results per group;
 - the mode comparison;
 - text vs a11y;
+- hiding style: observation × hiding;
 - behaviour;
 - refusals and unanswered questions per group;
 - leave-one-check-out;
 - caveats.
 
 A follow-up docs PR may copy the aggregate tables into `docs/notes/`.
+
+## Amendment of 2026-12-01 (added before any paid run)
+
+Added before any paid run; at that point only the 1-session L0 cost check per bank (samples 100–101, outside the design) and the `--fake` dry runs had run. Nothing here depends on any result of this design.
+
+1. **Hiding-style arm.** The screen-reader test found that under `clip` the hidden traps are in the accessibility tree and Narrator reads them aloud; under `clip_aria` they are not in the tree and not read, but are still copied. So the a11y observation is run at L0 and L2 under both styles, on every bank with hidden text, with the same samples (0–19) and settings, so hiding style is the only difference. The original L2+a11y group is the L2 / clip cell. A text check under clip_aria (L0, quiz-arc-200, 20 sessions) confirms text agents still see the traps. Text groups stay under clip. Groups, run ids, replays and outcomes are updated above.
+   - Dry run (`--fake`, 2 sessions): the share of trap questions whose hidden text is in the agent's observation was 97–99% for a11y / clip, **0%** for a11y / clip_aria and 100% for text under either style.
+2. **Bootstrap.** 200 draws, the same as the freeze replays; no change.
+3. **claude-haiku**, approved in principle as a second job after the gpt-mini job finishes, with the same design (all 8 groups, 28 runs), `ADR_JOB_ID=ba-unseen-mode-claude-haiku` and its own cap (below). `--max-tokens` is the freeze's claude-haiku copy-paste limit, 4096 (`MAX_TOKENS["claude-haiku"]["copy_paste"]` in `scripts/freeze_manifest.py`); temperature 0.7. It starts only after the gpt-mini results have been seen and it is confirmed. claude-haiku is the held-out model: the runner and the replay refuse its rows today, so it needs an explicit, reviewed opt-in before it can run; that is not in this PR.
+4. **Spend and time** (from the 1-session L0 check per bank, with each group's prompt size taken from the dry run):
+
+   | Job | Estimate | Cap (estimate + 25%) |
+   |---|---|---|
+   | `ba-unseen-mode-gpt-mini` (28 runs) | $12.60 | **$15.75** |
+   | `ba-unseen-mode-claude-haiku` (28 runs) | $7.85 | **$9.80** |
+
+   claude-haiku's estimate includes the ~190 billed output tokens per call that are not in the reply (freeze manifest). Both caps together ($25.55) exceed this ISO week's $25; the estimates together ($20.45) do not. The claude-haiku cap is therefore set when it is confirmed: the lower of $9.80 and what is left of the week, and if that is less than its estimate, it waits for the next week.
+
+   Time: the attacker runs go in 8 chains (bank × hiding style) in parallel; the longest (quiz-arc-200 / clip, 5 runs × 20 sessions × ~3.6 min) takes about 6 h. The 5 replays take about 2–3 h (the freeze's took 18–35 min each). About 8–9 h in all, per model.
 
 ## Caveats, stated in advance
 
@@ -116,5 +157,6 @@ A follow-up docs PR may copy the aggregate tables into `docs/notes/`.
 - Composite sessions pair samples across banks by index, as in the freeze.
 - The browser agent answers one question per call, like copy-paste, but it reads the rendered page.
 - Behaviour scores depend on typing mode and cache state.
-- The a11y group lacks the survey banks.
+- The a11y groups lack the survey banks, and the text clip_aria check has quiz-arc-200 only.
+- Honest false-pause rates for screen-reader users are unmeasured (hiding-style arm).
 - The copy-paste and document-upload comparison is on calibration items only.
