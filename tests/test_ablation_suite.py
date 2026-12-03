@@ -1,5 +1,6 @@
 """The mentor-requested suite is replay-only and leaves the frozen defaults unchanged."""
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -68,6 +69,17 @@ def test_wrapper_refuses_heldout_final_evaluation():
             ablation_suite.suite_args(
                 ["--ai-outcomes", "a", "--pilot-outcomes", "p", spelling]
             )
+
+
+def test_script_refuses_final_in_a_subprocess():
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "ablation_suite.py"), "--final"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "calibration-split only" in result.stderr
 
 
 def test_wrapper_selects_the_matching_no_low_effort_reference():
