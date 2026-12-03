@@ -4,6 +4,10 @@
 #   .\scripts\run_demo.ps1 [-Map results\failure_map\demo_synthetic.json] [-Items server\stub_items.json]
 #   .\scripts\run_demo.ps1 -Reset        clear every demo session (same as the panel's button)
 #
+# Map, when -Map is not given: results\failure_map\demo_frozen.json (the map refit on training
+# data with the frozen procedure, scripts\make_demo_frozen_map.py) if it exists, otherwise the
+# SYNTHETIC demo map results\failure_map\demo_synthetic.json, built if missing. -Map always wins.
+#
 # Sessions go to demo_data\ only. Never run this next to the pilot.
 
 param(
@@ -23,8 +27,16 @@ if ($Reset) {
     return
 }
 
-if (-not $Map) {
-    $Map = "results\failure_map\demo_synthetic.json"
+$frozenMap = "results\failure_map\demo_frozen.json"
+$syntheticMap = "results\failure_map\demo_synthetic.json"
+if ($Map) {
+    $mapChoice = "given explicitly"
+} elseif (Test-Path $frozenMap) {
+    $Map = $frozenMap
+    $mapChoice = "frozen refit map (refit on training data, frozen procedure)"
+} else {
+    $Map = $syntheticMap
+    $mapChoice = "SYNTHETIC fallback, invented numbers ($frozenMap not found)"
     if (-not (Test-Path $Map)) { python scripts\make_demo_map.py --output $Map }
 }
 $key = python -c "import secrets; print(secrets.token_urlsafe(9))"
@@ -40,5 +52,5 @@ $env:ADR_DEMO_PORT = "$Port"
 if ($Items) { $env:ADR_ITEMS = $Items }
 Write-Host "Respondent page:  http://127.0.0.1:$Port/"
 Write-Host "Presenter panel:  http://127.0.0.1:$Port/presenter.html#key=$key"
-Write-Host "Map: $Map"
+Write-Host "Map: $Map ($mapChoice)"
 uvicorn server.app:app --host 127.0.0.1 --port $Port --no-access-log

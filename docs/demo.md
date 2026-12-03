@@ -33,9 +33,21 @@ The script prints both addresses. Open the presenter link exactly as printed: th
 is the presenter key, and it changes every time the server starts. With a missing or wrong key
 the panel says "Presenter key missing or wrong" in large letters; copy the link again.
 
-By default the demo uses the stub questions and the synthetic demo map (invented numbers, built
-automatically if missing). To use a different map or question bank:
-`.\scripts\run_demo.ps1 -Map <map file> -Items <bank file>`.
+By default the demo uses the stub questions and picks the map in this order:
+
+1. `results/failure_map/demo_frozen.json`, the map refit on the training data with the frozen
+   procedure (version "demo: refit on training data, frozen procedure"), if it exists;
+2. otherwise the synthetic demo map `results/failure_map/demo_synthetic.json` (invented numbers,
+   built automatically if missing).
+
+The script prints which map it chose, e.g. "Map: ... (frozen refit map ...)" or "Map: ...
+(SYNTHETIC fallback ...)". A map given explicitly always wins:
+`.\scripts\run_demo.ps1 -Map <map file> -Items <bank file>` (`scripts/run_demo.sh --map <map file>`,
+or `ADR_MAP=<map file>`).
+
+To build the frozen refit map, once Arav's PR #71 is merged:
+`python scripts/make_demo_frozen_map.py` (writes `results/failure_map/demo_frozen.json`, no model
+calls). Without it the demo falls back to the synthetic map.
 
 ## Reset
 
@@ -50,8 +62,9 @@ session was reset. Reload the page (F5) to start again." when Next is pressed.
 ## Where data goes
 
 Demo sessions are saved only in `demo_data/`, which git ignores. The server refuses to start the
-demo with the pilot switched on, refuses a demo folder inside `pilot_data/` or `dry_run_data/`,
-and never uses the pilot's data folder setting. Reset only deletes session files in `demo_data/`.
+demo with the pilot switched on, refuses a demo folder that is the same as, inside, or around
+(containing) `pilot_data/`, `dry_run_data/` or the pilot's data folder (`ADR_DATA_DIR`), and
+never uses the pilot's data folder setting. Reset only deletes session files in `demo_data/`.
 
 ## Running order on the day
 
@@ -81,10 +94,11 @@ Record one full run (both windows) before the day. If anything fails, play the r
 
 ## Still open
 
-* **Which map (team decision D2).** The proposal is the frozen real map, keeping the synthetic
-  one as a fallback. The server already takes any finished map file through `-Map`, but it
-  refuses maps whose version is marked held-out or final, so the frozen map may need a demo copy
-  with a neutral version name. To be checked with Arav.
+* **Which map (team decision D2).** The scripts now use the frozen refit map
+  (`results/failure_map/demo_frozen.json`) when it is present and fall back to the synthetic map
+  otherwise (see "Start"). Its version, "demo: refit on training data, frozen procedure", is not
+  marked held-out or final, so the server accepts it as is. Still open until Arav's PR #71 (the
+  script that builds it) is merged and the map is built.
 * **Recorded AI session (Arav).** Needs a way to replay a recorded agent session against the
   demo server. Not built yet.
 * **Backup recording.** Not made yet.

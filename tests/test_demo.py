@@ -1,6 +1,8 @@
 """Live demo mode (ADR_DEMO=1, mentor request 3): presenter API, key, reset, and the demo folder.
 The map is the SYNTHETIC demo map: invented numbers, tests only."""
 
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -308,3 +310,20 @@ def test_demo_port_for_the_startup_line(clean_env, monkeypatch):
     monkeypatch.delenv("ADR_DEMO_PORT")
     monkeypatch.setattr("sys.argv", ["uvicorn", "server.app:app"])
     assert _demo_port() == 8000
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+@pytest.mark.parametrize("name,explicit", [("run_demo.sh", 'if [ -n "${ADR_MAP:-}" ]'),
+                                           ("run_demo.ps1", "if ($Map) {")])
+def test_demo_scripts_prefer_explicit_then_frozen_then_synthetic(name, explicit):
+    """D2 (#68): an explicit map wins, then the frozen refit map if present, then the synthetic
+    fallback (built if missing); the script prints which one it chose."""
+    text = (SCRIPTS / name).read_text(encoding="utf-8")
+    frozen = text.index("demo_frozen.json")
+    synthetic = text.index("demo_synthetic.json", frozen)
+    assert text.index(explicit) < text.index("frozen refit map") < text.index("SYNTHETIC fallback")
+    assert frozen < synthetic < text.index("make_demo_map.py --output")
+    assert "make_demo_map.py --output" in text.split("SYNTHETIC fallback", 1)[1]
+    assert any(f"Map: ${m} (${c})" in text for m, c in [("ADR_MAP", "MAP_CHOICE"), ("Map", "mapChoice")])
