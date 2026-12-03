@@ -27,6 +27,7 @@ the sessions and fold maps of each group.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import random
@@ -81,14 +82,14 @@ def paired_draws(run: str, policy: str, n_boot: int | None = None) -> dict:
     from adr.contracts.mechanism import parse_variant_id
     from adr.replay import crossfit as cf
 
-    evidence: list[tuple[str, int, list[str], np.ndarray]] = []
+    evidence: list[tuple[str, int, float, list[str], np.ndarray]] = []
     real_trace = cf.trace
 
     def trace(result, who, fold, prior):  # also keep which check added each delta (AI only)
         t = real_trace(result, who, fold, prior)
         if who.startswith("ai:"):
             h = result.final.history
-            evidence.append((who, fold, [parse_variant_id(v)[1] or "plain" for v, _, _ in h],
+            evidence.append((who, fold, prior, [parse_variant_id(v)[1] or "plain" for v, _, _ in h],
                              np.array([d for _, _, d in h], dtype=float)))
         return t
 
@@ -127,7 +128,7 @@ def paired_draws(run: str, policy: str, n_boot: int | None = None) -> dict:
         for b in range(n_boot or boot):
             rh = np.random.default_rng([seed, b])
             picked = [honest[i] for i in rh.integers(0, len(honest), len(honest))]
-            ra = np.random.default_rng([seed, b, int.from_bytes(run.encode()[-8:], "big") % 2**31])
+            ra = np.random.default_rng([seed, b, _run_seed(run)])
             pick = {g: [ws[i] for i in ra.integers(0, len(ws), len(ws))] for g, ws in by_group.items()}
             by_fold: dict[int, list[str]] = defaultdict(list)
             for p in picked:
@@ -159,19 +160,25 @@ def paired_draws(run: str, policy: str, n_boot: int | None = None) -> dict:
     return {"label": LABEL, "run": run, "policy": policy, **out}
 
 
+def _run_seed(run: str) -> int:
+    """AI resampling seed from the full run name (the last 8 characters collide, e.g. two
+    runs ending in "w-effort")."""
+    return int.from_bytes(hashlib.sha256(run.encode()).digest()[:4], "big") % 2**31
+
+
 def evidence_by_check(evidence, th: dict, ai: dict) -> dict:
     """Per group and threshold: mean evidence (sum of log-likelihood ratios) each check added per
     session until the session paused at the threshold (or to the end), and the share of sessions
     where the check added any positive evidence. Averaged over the fold maps."""
     acc = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
-    for who, _fold, mechs, deltas in evidence:
+    for who, _fold, prior, mechs, deltas in evidence:
         if who not in ai:
             continue
         g = _group(ai[who])
         running = np.cumsum(deltas)
         for t in THRESHOLDS:
-            # pause: the running score (prior + cumulative evidence) first reaches the threshold
-            prior = ai[who][0].running[0] - (deltas[0] if len(deltas) else 0)
+            # pause: the running score (constant prior log-odds + this fold's cumulative
+            # evidence) first reaches the threshold
             hit = np.nonzero(prior + running >= th[t])[0]
             stop = hit[0] + 1 if len(hit) else len(deltas)
             per: dict[str, float] = defaultdict(float)

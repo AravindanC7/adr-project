@@ -20,12 +20,38 @@ def _ai(who, prior=0.0):
 def test_evidence_counts_each_check_until_the_session_pauses():
     g = "claude-haiku:doc_upload:L2"
     who = f"ai:{g}|composite:{g}:3"
-    ev = [(who, 0, ["decoy", "style", "canary", "style"], np.array([1.0, 0.5, 2.0, 3.0]))]
+    ev = [(who, 0, 0.0, ["decoy", "style", "canary", "style"], np.array([1.0, 0.5, 2.0, 3.0]))]
     th = {"A_0.05": 1.4, "A_0.01": 10.0}  # pauses after the style step; never
     out = pf.evidence_by_check(ev, th, {who: _ai(who)})[g]
     assert out["A_0.05"] == {"decoy": {"mean_llr": 1.0, "share_positive": 1.0},
                              "style": {"mean_llr": 0.5, "share_positive": 1.0}}
     assert out["A_0.01"]["style"]["mean_llr"] == 3.5 and out["A_0.01"]["canary"]["mean_llr"] == 2.0
+
+
+def test_evidence_pause_uses_the_constant_prior_in_every_fold():
+    # Two fold maps whose first deltas differ. The pause point in fold 1 must come from the
+    # constant prior plus fold 1's own evidence, not from fold 0's first running score.
+    g = "claude-haiku:doc_upload:L2"
+    who = f"ai:{g}|composite:{g}:3"
+    prior = -2.0
+    folds = [SimpleNamespace(who=who, running=np.array([prior + 3.0])),  # fold 0 starts +3
+             SimpleNamespace(who=who, running=np.array([prior + 0.5]))]
+    ev = [(who, 0, prior, ["canary", "style"], np.array([3.0, 1.0])),
+          (who, 1, prior, ["decoy", "style", "canary"], np.array([0.5, 1.0, 2.0]))]
+    th = {"A_0.05": 1.0, "A_0.01": 100.0}
+    out = pf.evidence_by_check(ev, th, {who: folds})[g]["A_0.05"]
+    # fold 0 pauses after canary (-2+3 = 1); fold 1 needs decoy, style and canary (-2+3.5 = 1.5).
+    # The old prior (fold 0's running[0] - fold 1's first delta = 0.5) paused fold 1 after style.
+    assert out["canary"]["mean_llr"] == pytest.approx(2.5)
+    assert out["decoy"]["mean_llr"] == pytest.approx(0.25)
+    assert out["style"]["mean_llr"] == pytest.approx(0.5)
+
+
+def test_run_seed_hashes_the_full_run_name():
+    a = "freeze-2026-11-26d-unseen-model-no-low-effort"
+    b = "freeze-2026-11-26d-unseen-survey-no-low-effort"
+    assert a[-8:] == b[-8:] and pf._run_seed(a) != pf._run_seed(b)
+    assert pf._run_seed(a) == pf._run_seed(a)
 
 
 def _draw_file(tmp_path, run, policy, point, draws, n):

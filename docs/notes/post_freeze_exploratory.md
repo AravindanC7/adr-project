@@ -6,32 +6,32 @@
 
 ## 1. Paired TPR differences (router minus baseline)
 
-These use a paired session bootstrap with 200 draws. Each draw resamples the honest sessions and the AI sessions (the AI sessions within their group), and every policy uses the same draws. Each policy's thresholds are recalibrated per draw, as in the frozen summary. The interval is the 2.5th to 97.5th percentile of the per-draw differences.
+These use a paired session bootstrap with 200 draws. The AI resampling seed is a hash of the full run name (since the review of #65, 2026-12-02), so the two no-low-effort runs draw independently; this moved some interval ends by up to 0.03 and some printed differences by 0.01. Each draw resamples the honest sessions and the AI sessions (the AI sessions within their group), and every policy uses the same draws. Each policy's thresholds are recalibrated per draw, as in the frozen summary. The interval is the 2.5th to 97.5th percentile of the per-draw differences.
 
 "Pooled" combines the AI sessions of the unseen-model and unseen-survey runs that share the same honest sessions. They share folds, maps and thresholds, so their AI sessions can be pooled draw by draw.
 
 | Set | Comparison | Threshold | Router TPR | Baseline TPR | Difference [95% CI] |
 |---|---|---|---|---|---|
-| unseen model, all 44 | − best_single | A_0.05 | 0.990 | 0.696 | +0.29 [+0.25, +0.36] |
-| unseen model, all 44 | − best_single | A_0.01 | 0.946 | 0.548 | +0.40 [+0.25, +0.52] |
-| unseen model, all 44 | − all_checks | A_0.05 | 0.990 | 0.808 | +0.18 [+0.08, +0.40] |
-| unseen model, all 44 | − all_checks | A_0.01 | 0.946 | 0.621 | +0.33 [+0.15, +0.40] |
-| unseen survey, all 44 | − best_single | A_0.05 | 0.712 | 0.527 | +0.19 [+0.06, +0.23] |
-| unseen survey, all 44 | − best_single | A_0.01 | 0.712 | 0.478 | +0.24 [+0.18, +0.27] |
-| unseen survey, all 44 | − all_checks | A_0.05 | 0.712 | 0.670 | +0.04 [+0.00, +0.45] |
-| unseen survey, all 44 | − all_checks | A_0.01 | 0.712 | 0.292 | +0.42 [+0.03, +0.47] |
-| pooled, all 44 | − best_single | A_0.05 | 0.812 | 0.588 | +0.22 [+0.14, +0.27] |
-| pooled, all 44 | − best_single | A_0.01 | 0.797 | 0.503 | +0.29 [+0.21, +0.36] |
-| pooled, all 44 | − all_checks | A_0.05 | 0.812 | 0.720 | +0.09 [+0.04, +0.43] |
-| pooled, all 44 | − all_checks | A_0.01 | 0.797 | 0.411 | +0.39 [+0.08, +0.43] |
+| unseen model, all 44 | − best_single | A_0.05 | 0.990 | 0.696 | +0.29 [+0.25, +0.39] |
+| unseen model, all 44 | − best_single | A_0.01 | 0.946 | 0.548 | +0.40 [+0.24, +0.53] |
+| unseen model, all 44 | − all_checks | A_0.05 | 0.990 | 0.808 | +0.18 [+0.08, +0.39] |
+| unseen model, all 44 | − all_checks | A_0.01 | 0.946 | 0.621 | +0.32 [+0.18, +0.38] |
+| unseen survey, all 44 | − best_single | A_0.05 | 0.712 | 0.527 | +0.19 [+0.05, +0.23] |
+| unseen survey, all 44 | − best_single | A_0.01 | 0.712 | 0.478 | +0.23 [+0.18, +0.27] |
+| unseen survey, all 44 | − all_checks | A_0.05 | 0.712 | 0.670 | +0.04 [+0.00, +0.44] |
+| unseen survey, all 44 | − all_checks | A_0.01 | 0.712 | 0.292 | +0.42 [+0.03, +0.48] |
+| pooled, all 44 | − best_single | A_0.05 | 0.812 | 0.588 | +0.22 [+0.13, +0.28] |
+| pooled, all 44 | − best_single | A_0.01 | 0.797 | 0.503 | +0.29 [+0.21, +0.35] |
+| pooled, all 44 | − all_checks | A_0.05 | 0.812 | 0.720 | +0.09 [+0.04, +0.42] |
+| pooled, all 44 | − all_checks | A_0.01 | 0.797 | 0.411 | +0.39 [+0.09, +0.43] |
 
 The no-low-effort runs (40 honest sessions) are in `paired_tpr_differences.csv`. Pooled, they give:
 - router − best_single: +0.13 [+0.11, +0.15] at A_0.05 and +0.12 [+0.09, +0.14] at A_0.01;
-- router − all_checks: +0.11 [+0.05, +0.42] at A_0.05 and +0.39 [+0.09, +0.43] at A_0.01.
+- router − all_checks: +0.11 [+0.04, +0.43] at A_0.05 and +0.39 [+0.10, +0.43] at A_0.01.
 
 On unseen survey without the low-effort sessions, the router and best_single are identical (difference 0 in every draw).
 
-In no bootstrap draw does the router do worse than either baseline. The intervals for router − all_checks are wide and skewed, because all_checks' threshold moves a lot between draws.
+In no bootstrap draw does the router do worse than either baseline. Where an interval touches 0, we say only that the router never does worse, not that it clearly beats the baseline. This applies to router − all_checks on unseen survey at A_0.05 (+0.04 [+0.00, +0.44], and the same without the low-effort sessions). The intervals for router − all_checks are wide and skewed, because all_checks' threshold moves a lot between draws.
 
 ## 2. Leave one check out (unseen model, all 44, router)
 
@@ -57,7 +57,7 @@ This is the mean evidence (log-likelihood ratio) each check added per session, u
 | upload L2 | – | 0.19 (95%) | – |
 | upload L2g | 0.59 (20%) | 0.35 (80%) | −0.14 (0%) |
 
-A_0.05 is low (0.008), so a session pauses as soon as a little evidence comes in, and these totals are small. The A_0.01 values are in `evidence_by_check_unseen_model_all.json`.
+Since the review of #65 (2026-12-02), the pause point uses the constant prior log-odds in every fold map; before, fold 0's first running score was used. The regenerated table is identical: in this data the old prior never moved a pause point. A_0.05 is low (0.008), so a session pauses as soon as a little evidence comes in, and these totals are small. The A_0.01 values are in `evidence_by_check_unseen_model_all.json`.
 
 ## 4. Cost against detection
 
