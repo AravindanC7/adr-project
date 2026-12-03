@@ -17,8 +17,18 @@ import run_real_router
 MECHANISMS = "decoy,opinion_trap,canary,style,behaviour"
 
 
+def _supplied(argv: list[str], flag: str) -> bool:
+    """Accept both ``--flag value`` and argparse's ``--flag=value`` spelling."""
+    return any(arg == flag or arg.startswith(f"{flag}=") for arg in argv)
+
+
 def suite_args(argv: list[str]) -> list[str]:
     """Add the full suite unless the caller explicitly supplied that option."""
+    if _supplied(argv, "--final"):
+        raise SystemExit(
+            "mentor ablations are calibration-split only: --final is refused so the frozen "
+            "Claude/OSMI evaluation is never rerun or tuned on"
+        )
     out = list(argv)
     defaults = {
         "--cap-variant": ["per_mech", "no_cap"],
@@ -27,7 +37,7 @@ def suite_args(argv: list[str]) -> list[str]:
         "--keep-only-mechanisms": [MECHANISMS],
     }
     for flag, values in defaults.items():
-        if flag not in out:
+        if not _supplied(out, flag):
             out.extend([flag, *values])
     return out
 

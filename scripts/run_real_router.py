@@ -562,6 +562,9 @@ def main() -> None:
         # Reuse the existing no-cap task when --cap-variant already requested it.
         if name == "no_cap" and name in variants_cap[1:]:
             continue
+        # The existing router_noclear policy is exactly the clear=False ablation.
+        if name == "no_clearing":
+            continue
         tasks[f"ablation-{name}"] = partial(
             run, "router", replace(cfg, **CONFIG_ABLATIONS[name][1])
         )
@@ -597,7 +600,7 @@ def main() -> None:
             print(f"NOTE: --keep-only-mechanisms {m}: not among the mechanisms used here; skipped")
             continue
         keep_done.append(m)
-        tasks[f"keep-{m}"] = partial(run, "router", cfg, keep_context(m))
+        tasks[f"keep-{m}"] = partial(_keep_run, run, keep_context, m, cfg)
     betas = [float(b) for b in args.betas.split(",") if b]
     for b in betas:
         tasks[f"beta-{b:g}"] = partial(run, "router", replace(cfg, beta=b))
@@ -609,11 +612,12 @@ def main() -> None:
         results[ABLATIONS.get(v, f"router[{v}]")] = done[f"cap-{v}"]
     for name in ablation_names:
         label = CONFIG_ABLATIONS[name][0]
-        results[label] = (
-            done[f"cap-{name}"]
-            if name == "no_cap" and name in variants_cap[1:]
-            else done[f"ablation-{name}"]
-        )
+        if name == "no_cap" and name in variants_cap[1:]:
+            results[label] = done[f"cap-{name}"]
+        elif name == "no_clearing":
+            results[label] = done["policy-router_noclear"]
+        else:
+            results[label] = done[f"ablation-{name}"]
     for m in keep_done:
         results[f"router[only:{m}]"] = done[f"keep-{m}"]
     for name, summ in results.items():
@@ -676,6 +680,14 @@ def main() -> None:
         for v, label in ABLATIONS.items()
         if label in results
     ]
+    exploratory = "ablation (exploratory, after freeze)"
+    notes += [
+        f"{name}: {exploratory}; it is never a headline result."
+        for name in results
+        if name not in COMPARE
+    ]
+    if loo:
+        notes.append(f"Every leave-one-check-out row: {exploratory}.")
     write_comparison(results, out, headline, notes, loo)
     if loo:
         pd.DataFrame(loo).to_csv(out / "leave_one_out.csv", index=False)
@@ -689,6 +701,7 @@ def main() -> None:
             ablation_rows.append(
                 {
                     "kind": kind,
+                    "label": "frozen policy (reference)" if name == "router" else exploratory,
                     "ablation": name,
                     "threshold": threshold,
                     "A": value["A"],
@@ -700,7 +713,14 @@ def main() -> None:
                 }
             )
     for row in loo:
-        ablation_rows.append({"kind": "drop_one", "ablation": f"drop:{row['dropped']}", **row})
+        ablation_rows.append(
+            {
+                "kind": "drop_one",
+                "label": exploratory,
+                "ablation": f"drop:{row['dropped']}",
+                **row,
+            }
+        )
     if ablation_rows:
         pd.DataFrame(ablation_rows).to_csv(out / "ablations.csv", index=False)
     write_thresholds(results, out)
@@ -984,6 +1004,11 @@ def run_fingerprint(argv: list[str], files: list[str]) -> str:
 
 def _loo_run(run, loo_context, m: str, pol: str, cfg) -> dict:
     return run(pol, cfg, loo_context(m))
+
+
+def _keep_run(run, keep_context, m: str, cfg) -> dict:
+    """Build a keep-only context only when its task actually runs (important for --resume)."""
+    return run("router", cfg, keep_context(m))
 
 
 def _task_worker(key: str) -> tuple[str, dict]:
