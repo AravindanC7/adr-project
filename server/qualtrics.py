@@ -23,7 +23,8 @@ is paused for review looks exactly like one that finished: {"done": true}.
 Settings (environment variables):
   ADR_QUALTRICS=1             Required. Without it the app refuses to start.
   ADR_QUALTRICS_ORIGIN=<url>  Required. The Qualtrics origin(s) the survey runs on, comma
-                              separated, each https://, e.g. https://asu.co1.qualtrics.com.
+                              separated, each https://, e.g.
+                              https://asuengineering.co1.qualtrics.com.
                               CORS allows only these, and a call from any other browser origin
                               is refused.
   ADR_QUALTRICS_DATA_DIR      Where test sessions are saved. Default qualtrics_test_data/
@@ -32,12 +33,16 @@ Settings (environment variables):
   ADR_QUALTRICS_ITEMS         Question bank. Default integrations/qualtrics/test_items.json
                               (4 handwritten test questions: two with a decoy, one with a
                               canary).
-  ADR_PICK, ADR_MAP, ADR_HIDE As for server/app.py.
-Refused with ADR_PILOT=1, ADR_DEBUG_STATE=1 or ADR_DEMO=1.
+  ADR_PICK, ADR_MAP            As for server/app.py.
+Refused with ADR_PILOT=1, ADR_DEBUG_STATE=1 or ADR_DEMO=1, and with ADR_HIDE set to anything
+but clip_aria: hidden text is always hidden the default way, so the reply never has to say how
+(the question JavaScript hides it that one way).
 
-Run from the repo root (integrations/qualtrics/README.md):
-    ADR_QUALTRICS=1 ADR_QUALTRICS_ORIGIN=https://asu.co1.qualtrics.com \
-        uvicorn server.qualtrics:app --port 8000
+Run from the repo root (integrations/qualtrics/README.md). No access log and no proxy headers,
+so the console never shows a client or forwarded IP address; the app itself never reads,
+logs or saves it:
+    ADR_QUALTRICS=1 ADR_QUALTRICS_ORIGIN=https://asuengineering.co1.qualtrics.com \
+        uvicorn server.qualtrics:app --port 8000 --no-access-log --no-proxy-headers
 """
 
 from __future__ import annotations
@@ -60,6 +65,7 @@ from server.app import RespondRequest, StartRequest, Step, create_app, load_bank
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = ROOT / "qualtrics_test_data"
 DEFAULT_ITEMS = ROOT / "integrations" / "qualtrics" / "test_items.json"
+HIDE = "clip_aria"  # the only hiding mode here; question.js hides text this way
 # Folders that hold real people's answers or other runs: never save Qualtrics tests there.
 PROTECTED_DIRS = ("pilot_data", "dry_run_data", "demo_data")
 MAX_OPEN_SESSIONS = 200  # a public tunnel: don't let anyone fill memory with sessions
@@ -80,11 +86,11 @@ class AnswerBody(BaseModel):
 
 
 class Hidden(BaseModel):
-    """Text that goes in the page out of sight (the trap text). Neutral names only."""
+    """Text that goes in the page out of sight (the trap text). Neutral names only; how it is
+    hidden is fixed (HIDE) and never sent."""
 
     text: str
     at: str  # before_stem | after_stem | after_options
-    how: str  # clip | clear | clip_aria (as ADR_HIDE)
 
 
 class Question(BaseModel):
@@ -128,7 +134,7 @@ def parse_origins(raw: str | None) -> list[str]:
     origins = [o.strip().rstrip("/") for o in (raw or "").split(",") if o.strip()]
     if not origins:
         raise ValueError("set ADR_QUALTRICS_ORIGIN to the survey's Qualtrics origin, "
-                         "e.g. https://asu.co1.qualtrics.com")
+                         "e.g. https://asuengineering.co1.qualtrics.com")
     for o in origins:
         if "*" in o or not o.startswith("https://") or "/" in o[len("https://"):]:
             raise ValueError(f"bad ADR_QUALTRICS_ORIGIN entry {o!r}: one https:// origin each, "
@@ -145,7 +151,7 @@ def create_qualtrics_app(
     **server_kw: Any,
 ) -> FastAPI:
     """Arguments left out come from the environment. `server_kw` goes to server.app.create_app
-    (mechanisms, pick, hide, map_path); pilot and data_dir are always set here."""
+    (mechanisms, pick, map_path); pilot, data_dir and hide are always set here."""
     if enabled is None:
         enabled = os.environ.get("ADR_QUALTRICS") == "1"
     if not enabled:
@@ -153,6 +159,9 @@ def create_qualtrics_app(
     for var in ("ADR_PILOT", "ADR_DEBUG_STATE", "ADR_DEMO"):
         if os.environ.get(var) == "1":
             raise ValueError(f"the Qualtrics prototype never runs with {var}=1 (test data only)")
+    hide = server_kw.pop("hide", None) or os.environ.get("ADR_HIDE") or HIDE
+    if hide != HIDE:
+        raise ValueError(f"the Qualtrics prototype always hides text as {HIDE}; unset ADR_HIDE")
     allowed = parse_origins(origins if origins is not None
                             else os.environ.get("ADR_QUALTRICS_ORIGIN"))
     folder = check_data_dir(data_dir or os.environ.get("ADR_QUALTRICS_DATA_DIR")
@@ -162,7 +171,8 @@ def create_qualtrics_app(
     flow = load_flow(bank_path, assessments)
     first = flow.parts[0] if flow else next(iter(assessments))
 
-    inner = create_app(bank_path=bank_path, pilot=False, data_dir=folder, **server_kw)
+    inner = create_app(bank_path=bank_path, pilot=False, data_dir=folder, hide=HIDE,
+                       **server_kw)
     ep = {r.name: r.endpoint for r in inner.routes if hasattr(r, "endpoint")}
     inner_start, inner_respond, inner_withdraw = ep["start"], ep["respond"], ep["withdraw"]
 
@@ -215,8 +225,7 @@ def create_qualtrics_app(
         item = s.step.item
         if s.step.finished or item is None:
             return Next(done=True)
-        hidden = (Hidden(text=item.aux.text, at=item.aux.at, how=item.aux.style)
-                  if item.aux else None)
+        hidden = Hidden(text=item.aux.text, at=item.aux.at) if item.aux else None
         return Next(done=False, q=Question(
             k=s.k, type=item.item_type, passage=item.passage, stem=item.stem,
             options=item.options, hidden=hidden, n=item.position, of=item.total,

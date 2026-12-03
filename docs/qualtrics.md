@@ -22,36 +22,44 @@ It is a separate app, off unless `ADR_QUALTRICS=1`, that refuses pilot mode and 
 ## What the browser gets
 
 Per question: the question text, the options, the question type, "question n of total", and
-the hidden trap text with where it goes. That is the same as our own page. The trap text has to
+the hidden trap text with where it goes. That is the same as our own page, except that it
+does not say how the text is hidden: the Qualtrics server always uses the default way
+(`clip_aria`) and the JavaScript hides it that one way. The trap text has to
 reach the browser, because that is how the trap works.
 
-Never: check names, outcome labels, scores, the router's status or decision, item ids,
+Never: check names, outcome labels, hiding-mode names, scores, the router's status or decision, item ids,
 variant ids, the server's session id or its own question token. A session paused for review
 and one that finished get the same reply.
 
 Checked by tests (`tests/test_qualtrics.py`): every reply in full test sessions, in both
 pick modes, plus error replies, is searched for every check name, outcome label and session
-status taken from the code (`adr/contracts`), for field names like score or status, for item
+status taken from the code (`adr/contracts`), for the hiding-mode names (clip, clear,
+clip_aria), for field names like score, status or how, for item
 ids and the server's session ids, and for any decimal number. The question JavaScript is
 searched for check names too. Only the Qualtrics origin may call the server (CORS, and other
 origins are refused).
 
 ## What Qualtrics stores and sees
 
-* **Embedded data:** only `adr_t`, the session token. It appears in every response export.
+* **Embedded data:** only `__js_adr_t`, the session token. It appears in every response
+  export. (The New Survey Taking Experience keeps a value set from JavaScript only in a field
+  named `__js_...`; the first live test used `adr_t`, which was lost, so every page started a
+  new session.)
 * **Our questions and answers:** not stored in Qualtrics. The questions are Text/Graphic, so
   Qualtrics records no answer; the page is drawn in the browser and not saved.
 * **The JavaScript:** saved in the survey and readable by anyone taking it (page source). It
   contains the tunnel address, no secrets.
 * **Response metadata Qualtrics records by default:** IP address, approximate location
   (latitude and longitude from the IP), start and end time, duration, progress, and a
-  response id. Turning on "Anonymize responses" drops the IP and location.
+  response id. "Anonymize responses" (required in the setup) drops the IP and location.
 * **Anyone with access to the survey** in Qualtrics sees these exports.
 
 ## What our server sees
 
 * Each call's origin and the connection address. Behind a tunnel the connection comes from the
-  tunnel; the tunnel passes the person's IP in a header. The server does not save either.
+  tunnel; the tunnel passes the person's IP in a header. The app never reads, logs or saves
+  either, and it is run with `--no-access-log --no-proxy-headers`, so uvicorn's console does not
+  print a client address or take the IP from the tunnel's headers.
 * The answers and counts and timings (time on question, keys pressed, pastes, focus changes;
   never what was typed). Saved in `qualtrics_test_data/<server session id>.jsonl`, as the
   normal server saves them.
@@ -67,9 +75,12 @@ origins are refused).
   scripts outside a browser. Open sessions are capped at 200.
 * In router mode a session paused for review ends early, so the number of questions shown
   can hint at the decision. The default (`ADR_PICK=all`) asks every question.
-* `adr_t` in the Qualtrics export could be joined with our server's records while the server
+* `__js_adr_t` in the Qualtrics export could be joined with our server's records while the server
   runs (the link is kept in memory only, not saved).
 * Reloading the first page before answering starts a second, empty session.
+* Preview runs the survey a second time in a hidden mobile frame. The JavaScript does nothing
+  in a hidden frame. Turn Mobile view off: if a mobile frame is visible it can start its own
+  session.
 * Telemetry here is a subset of our page's, so behaviour-check results are not comparable.
 
 ## Not tested yet (needs a run in ASU Qualtrics)

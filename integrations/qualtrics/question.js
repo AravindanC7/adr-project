@@ -5,18 +5,48 @@
  * one question per page). Set SERVER below to the HTTPS tunnel address.
  *
  * What it does on each page:
- *   1. Reads the opaque session token from embedded data field adr_t. On the first page it is
- *      empty, so it asks the server to start a session and saves the new token in adr_t.
+ *   1. Reads the opaque session token from embedded data field __js_adr_t. On the first page it
+ *      is empty, so it asks the server to start a session and saves the new token there.
+ *      (The New Survey Taking Experience only keeps embedded data set from JavaScript in
+ *      fields whose names start with __js_, set with setJSEmbeddedData.)
  *   2. Asks the server for the open question and draws it in this Qualtrics question.
  *   3. Hides Qualtrics' Next button and shows its own. Pressing it sends the answer to the
  *      server first, then moves Qualtrics on to the next page.
- * The answer itself goes only to our server; Qualtrics keeps only adr_t.
+ * The answer itself goes only to our server; Qualtrics keeps only the token.
+ * Preview also runs the survey in a hidden mobile frame; this script does nothing there, so
+ * one preview starts one session.
  */
 Qualtrics.SurveyEngine.addOnload(function () {
   var SERVER = "https://REPLACE-ME.trycloudflare.com";   // no trailing slash
   var q = this;
-  var token = "${e://Field/adr_t}";   // piped text: filled in by Qualtrics on each page
-  var box = q.getQuestionContainer();
+  var engine = Qualtrics.SurveyEngine;
+
+  // Preview draws the survey twice, once in a hidden mobile frame. Only a frame someone can
+  // see runs, so the hidden one never starts a second session.
+  function inHiddenFrame() {
+    try {
+      var f = window.frameElement;   // null at top level or across origins
+      return !!f && (f.getClientRects().length === 0 || f.offsetWidth === 0 ||
+                     f.offsetHeight === 0);
+    } catch (e) { return false; }
+  }
+  if (inHiddenFrame()) return;
+
+  function readToken() {
+    var t = "";
+    try {
+      if (typeof engine.getJSEmbeddedData === "function") t = engine.getJSEmbeddedData("adr_t") || "";
+    } catch (e) { t = ""; }
+    if (!t) t = "${e://Field/__js_adr_t}";   // piped text: filled in by Qualtrics on each page
+    return /^[A-Za-z0-9_-]+$/.test(t) ? t : "";   // "" if empty or not piped
+  }
+
+  function saveToken(t) {
+    if (typeof engine.setJSEmbeddedData === "function") engine.setJSEmbeddedData("adr_t", t);
+    else engine.setEmbeddedData("__js_adr_t", t);   // classic engine: same field
+  }
+
+  var token = readToken();
   var textBox = q.getQuestionTextContainer();
   var state = { k: null, sent: false, getAnswer: null, t0: Date.now(),
                 keys: 0, pastes: 0, blurs: 0, firstKey: null };
@@ -47,18 +77,31 @@ Qualtrics.SurveyEngine.addOnload(function () {
     q.showNextButton();
   }
 
-  // Text that is in the page but out of sight, as the main page does it (frontend/style.css).
+  // Text that is in the page but out of sight, as the main page does it by default
+  // (frontend/style.css): clipped to nothing and kept from screen readers. The Qualtrics
+  // server always uses this one way, so the reply does not say how.
   function hiddenNode(h) {
     var n = el("div", h.text);
-    if (h.how === "clear") {
-      n.style.color = "transparent";
-      n.style.fontSize = "0.85rem";
-    } else {
-      n.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;padding:0;" +
-                        "border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;";
-      if (h.how === "clip_aria") n.setAttribute("aria-hidden", "true");
-    }
+    n.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;padding:0;" +
+                      "border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;";
+    n.setAttribute("aria-hidden", "true");
     return n;
+  }
+
+  // Our Next button, styled like an ordinary button (Qualtrics' own CSS leaves it bare).
+  function nextButton() {
+    var b = el("button", "Next");
+    b.type = "button";
+    b.style.cssText = "display:inline-block;margin-top:12px;padding:10px 28px;font-size:16px;" +
+                      "line-height:1.2;color:#fff;background:#1a5fb4;border:1px solid #1a5fb4;" +
+                      "border-radius:4px;cursor:pointer;";
+    b.setDisabled = function (off) {
+      b.disabled = off;
+      b.style.opacity = off ? "0.5" : "1";
+      b.style.cursor = off ? "default" : "pointer";
+    };
+    b.setDisabled(true);
+    return b;
   }
 
   function choices(options, area, onChange) {
@@ -87,10 +130,8 @@ Qualtrics.SurveyEngine.addOnload(function () {
     stem.style.fontWeight = "bold";
     parts.push(stem);
     var area = el("div");
-    var nextBtn = el("button", "Next");
-    nextBtn.type = "button";
-    nextBtn.disabled = true;
-    function refresh() { nextBtn.disabled = state.getAnswer() === null; }
+    var nextBtn = nextButton();
+    function refresh() { nextBtn.setDisabled(state.getAnswer() === null); }
 
     if (item.type === "mcq" || item.type === "likert") {
       state.getAnswer = choices(item.options, area, refresh);
@@ -132,9 +173,8 @@ Qualtrics.SurveyEngine.addOnload(function () {
     textBox.replaceChildren.apply(textBox, parts);
 
     nextBtn.addEventListener("click", function () {
-      nextBtn.disabled = true;
+      nextBtn.setDisabled(true);
       send().then(function () { q.clickNextButton(); }).catch(function () {
-        nextBtn.disabled = false;
         message("Your answer could not be sent. Please tell the study team.");
       });
     });
@@ -155,7 +195,7 @@ Qualtrics.SurveyEngine.addOnload(function () {
   var ready = token
     ? Promise.resolve(token)
     : post("start").then(function (r) {
-        Qualtrics.SurveyEngine.setEmbeddedData("adr_t", r.t);   // the only thing Qualtrics keeps
+        saveToken(r.t);   // the only thing Qualtrics keeps
         return r.t;
       });
   ready.then(function (t) {

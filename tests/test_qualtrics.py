@@ -13,10 +13,10 @@ from fastapi.testclient import TestClient
 from adr.contracts import OUTCOME_LABELS
 from adr.contracts.router_api import SessionStatus
 from adr.contracts.schema import MechanismName
-from server.app import load_bank
+from server.app import Hide, load_bank
 from server.qualtrics import DEFAULT_ITEMS, create_qualtrics_app
 
-ORIGIN = "https://asu.co1.qualtrics.com"
+ORIGIN = "https://asuengineering.co1.qualtrics.com"
 H = {"Origin": ORIGIN}
 TEL = {"time_on_item_ms": 9000, "keystroke_count": 20}
 
@@ -94,11 +94,27 @@ def test_refuses_the_pilot_data_dir(clean_env, tmp_path, monkeypatch):
         make(tmp_path, data_dir=tmp_path / "answers")
 
 
-@pytest.mark.parametrize("origins", ["", "*", "http://asu.co1.qualtrics.com",
-                                     "https://asu.co1.qualtrics.com/jfe", "https://*.qualtrics.com"])
+@pytest.mark.parametrize("origins", ["", "*", "http://asuengineering.co1.qualtrics.com",
+                                     "https://asuengineering.co1.qualtrics.com/jfe",
+                                     "https://*.qualtrics.com"])
 def test_origin_must_be_exact_https(clean_env, tmp_path, origins):
     with pytest.raises(ValueError, match="ADR_QUALTRICS_ORIGIN"):
         make(tmp_path, origins=origins)
+
+
+@pytest.mark.parametrize("hide", ["clip", "clear"])
+def test_refuses_other_hiding_modes(clean_env, tmp_path, monkeypatch, hide):
+    """question.js hides text one fixed way, so the server must too (the reply doesn't say)."""
+    with pytest.raises(ValueError, match="ADR_HIDE"):
+        make(tmp_path, hide=hide)
+    monkeypatch.setenv("ADR_HIDE", hide)
+    with pytest.raises(ValueError, match="ADR_HIDE"):
+        make(tmp_path)
+
+
+def test_default_hiding_mode_is_accepted(clean_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("ADR_HIDE", "clip_aria")
+    assert make(tmp_path) is not None
 
 
 def test_enabled_from_env(clean_env, tmp_path, monkeypatch):
@@ -117,6 +133,8 @@ def test_whole_survey_saves_only_to_the_test_folder(clean_env, tmp_path):
     _, shown, _ = run_session(c)
     assert [q["n"] for q in shown] == [1, 2, 3, 4] and {q["of"] for q in shown} == {4}
     assert sum(q["hidden"] is not None for q in shown) == 3  # two decoys and a canary
+    for q in shown:  # the hidden text says what and where, never how it is hidden
+        assert q["hidden"] is None or set(q["hidden"]) == {"text", "at"}
     assert len(list(folder.glob("*.jsonl"))) == 1
     assert [p.name for p in tmp_path.iterdir()] == ["qualtrics_test_data"]
 
@@ -176,10 +194,11 @@ def secret_words():
     for labels in OUTCOME_LABELS.values():
         words |= set(labels)
     words |= {"plain"}  # the variant id's name for "no check"
+    words |= set(get_args(Hide))  # hiding modes (clip, clear, clip_aria): internal detail
     # Field names that would carry a score, decision or internal id.
     fields = {"score", "contrib", "history", "status", "delta", "outcome", "outcomes",
               "mechanism", "variant_id", "item_id", "session_id", "served", "seed", "token",
-              "decision", "review", "fmap", "map"}
+              "decision", "review", "fmap", "map", "how", "style", "hide"}
     return words, fields
 
 
@@ -259,8 +278,25 @@ def test_qualtrics_js_holds_no_secret_names():
     js = (Path(DEFAULT_ITEMS).parent / "question.js").read_text(encoding="utf-8")
     words, _ = secret_words()
     # Plain English or JavaScript words that are also labels ("style" is the CSS property).
-    generic = {"active", "normal", "clean", "high", "low", "mid", "paste", "plain", "style"}
+    # "clip" and "clear" are also CSS and English words (clip-path); clip_aria, the hiding-mode
+    # name that is ours alone, is still searched for.
+    generic = {"active", "normal", "clean", "high", "low", "mid", "paste", "plain", "style",
+               "clip", "clear"}
     found = [w for w in words - generic
              if re.search(rf"\b{re.escape(w)}\b", js, re.IGNORECASE)]
     assert not found, found
+    assert ".how" not in js  # the page no longer reads a hiding mode from the reply
     assert json.loads(Path(DEFAULT_ITEMS).read_text(encoding="utf-8"))  # bank is valid JSON
+
+
+def test_qualtrics_js_keeps_the_token_in_both_engines():
+    """New Survey Taking Experience keeps only __js_ fields set by setJSEmbeddedData (live test,
+    Dec 2: setEmbeddedData was lost, so every page started a new session)."""
+    from pathlib import Path
+
+    js = (Path(DEFAULT_ITEMS).parent / "question.js").read_text(encoding="utf-8")
+    assert 'setJSEmbeddedData("adr_t"' in js and 'getJSEmbeddedData("adr_t")' in js
+    assert "${e://Field/__js_adr_t}" in js  # piped fallback
+    assert 'setEmbeddedData("__js_adr_t"' in js  # classic engine, same field
+    assert "${e://Field/adr_t}" not in js and 'setEmbeddedData("adr_t"' not in js
+    assert "frameElement" in js  # Preview's hidden mobile frame does not start a session
