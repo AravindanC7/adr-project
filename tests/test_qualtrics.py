@@ -26,7 +26,7 @@ def clean_env(monkeypatch):
     for var in ("ADR_QUALTRICS", "ADR_QUALTRICS_ORIGIN", "ADR_QUALTRICS_DATA_DIR",
                 "ADR_QUALTRICS_ITEMS", "ADR_DATA_DIR", "ADR_DEMO_DATA_DIR", "ADR_PILOT",
                 "ADR_DEBUG_STATE", "ADR_DEMO", "ADR_MAP", "ADR_PICK", "ADR_HIDE",
-                "ADR_STUB_MECHANISMS"):
+                "ADR_STUB_MECHANISMS", "ADR_QUALTRICS_SESSION_TTL_MIN"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -148,9 +148,9 @@ def test_whole_survey_saves_only_to_the_test_folder(clean_env, tmp_path):
     c = TestClient(make(tmp_path))
     _, shown, _ = run_session(c)
     assert [q["n"] for q in shown] == [1, 2, 3, 4] and {q["of"] for q in shown} == {4}
-    assert sum(q["hidden"] is not None for q in shown) == 3  # two decoys and a canary
+    assert sum(q["aux"] is not None for q in shown) == 3  # two decoys and a canary
     for q in shown:  # the hidden text says what and where, never how it is hidden
-        assert q["hidden"] is None or set(q["hidden"]) == {"text", "at"}
+        assert q["aux"] is None or set(q["aux"]) == {"text", "at"}
     assert len(list(folder.glob("*.jsonl"))) == 1
     assert [p.name for p in tmp_path.iterdir()] == ["qualtrics_test_data"]
 
@@ -214,7 +214,7 @@ def secret_words():
     # Field names that would carry a score, decision or internal id.
     fields = {"score", "contrib", "history", "status", "delta", "outcome", "outcomes",
               "mechanism", "variant_id", "item_id", "session_id", "served", "seed", "token",
-              "decision", "review", "fmap", "map", "how", "style", "hide"}
+              "decision", "review", "fmap", "map", "how", "style", "hide", "hidden"}
     return words, fields
 
 
@@ -302,6 +302,7 @@ def test_qualtrics_js_holds_no_secret_names():
              if re.search(rf"\b{re.escape(w)}\b", js, re.IGNORECASE)]
     assert not found, found
     assert ".how" not in js  # the page no longer reads a hiding mode from the reply
+    assert ".hidden" not in js and "item.aux" in js  # the reply's field is the neutral aux
     assert json.loads(Path(DEFAULT_ITEMS).read_text(encoding="utf-8"))  # bank is valid JSON
 
 
@@ -316,3 +317,101 @@ def test_qualtrics_js_keeps_the_token_in_both_engines():
     assert 'setEmbeddedData("__js_adr_t"' in js  # classic engine, same field
     assert "${e://Field/adr_t}" not in js and 'setEmbeddedData("adr_t"' not in js
     assert "frameElement" in js  # Preview's hidden mobile frame does not start a session
+
+
+# ---------------------------------------------------------------- session time limit
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "abc", "inf", "nan"])
+def test_session_time_limit_must_be_positive_minutes(clean_env, tmp_path, monkeypatch, raw):
+    monkeypatch.setenv("ADR_QUALTRICS_SESSION_TTL_MIN", raw)
+    with pytest.raises(ValueError, match="ADR_QUALTRICS_SESSION_TTL_MIN"):
+        make(tmp_path)
+
+
+def test_idle_sessions_expire_and_free_the_cap(clean_env, tmp_path, monkeypatch):
+    """Abandoned sessions used to hold their place in the cap forever (review on #70)."""
+    import server.qualtrics as mod
+
+    monkeypatch.setattr(mod, "MAX_OPEN_SESSIONS", 2)
+    clock = Clock()
+    folder = tmp_path / "qualtrics_test_data"
+    c = TestClient(make(tmp_path, clock=clock))  # default limit: 60 minutes
+    a = c.post("/qualtrics/start", headers=H).json()
+    b = c.post("/qualtrics/start", headers=H).json()
+    assert c.post("/qualtrics/start", headers=H).status_code == 503  # full
+    clock.now += 59 * 60
+    assert c.post("/qualtrics/next", json=a, headers=H).status_code == 200  # a is still in use
+    clock.now += 2 * 60  # b idle 61 minutes, a only 2
+    assert c.post("/qualtrics/start", headers=H).status_code == 200  # b's place is free
+    assert c.post("/qualtrics/next", json=b, headers=H).status_code == 404  # b is forgotten
+    assert c.post("/qualtrics/next", json=a, headers=H).status_code == 200
+    assert len(list(folder.glob("*.jsonl"))) == 3  # saved test files stay as they are
+
+
+def test_time_limit_from_env(clean_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("ADR_QUALTRICS_SESSION_TTL_MIN", "5")
+    clock = Clock()
+    c = TestClient(make(tmp_path, clock=clock))
+    t = c.post("/qualtrics/start", headers=H).json()
+    clock.now += 4 * 60
+    assert c.post("/qualtrics/next", json=t, headers=H).status_code == 200
+    clock.now += 5 * 60 + 1
+    assert c.post("/qualtrics/next", json=t, headers=H).status_code == 404
+
+
+def test_finished_sessions_are_released_at_once(clean_env, tmp_path, monkeypatch):
+    """A finished session leaves the cap straight away, and the server inside lets go of it,
+    but a reload still gets "done" and withdraw still deletes its file."""
+    import server.qualtrics as mod
+
+    monkeypatch.setattr(mod, "MAX_OPEN_SESSIONS", 1)
+    released = []
+    real_create = mod.create_app
+
+    def spy_create(**kw):
+        inner = real_create(**kw)
+        release = inner.state.release
+        inner.state.release = lambda sid: (released.append(sid), release(sid))[1]
+        return inner
+
+    monkeypatch.setattr(mod, "create_app", spy_create)
+    folder = tmp_path / "qualtrics_test_data"
+    c = TestClient(make(tmp_path))
+    t, _, _ = run_session(c)
+    [saved] = folder.glob("*.jsonl")
+    assert released == [saved.stem]  # the server inside no longer holds it
+    assert c.post("/qualtrics/next", json=t, headers=H).json() == {"done": True, "q": None}
+    assert c.post("/qualtrics/start", headers=H).status_code == 200  # cap of 1, yet free
+    assert c.post("/qualtrics/withdraw", json=t, headers=H).json() == {"ok": True}
+    assert saved not in list(folder.glob("*.jsonl"))
+    assert c.post("/qualtrics/next", json=t, headers=H).status_code == 404
+
+
+def test_finished_marker_expires_too(clean_env, tmp_path):
+    clock = Clock()
+    c = TestClient(make(tmp_path, clock=clock, session_ttl_min=1))
+    t, _, _ = run_session(c)
+    clock.now += 61
+    assert c.post("/qualtrics/next", json=t, headers=H).status_code == 404
+    assert len(list((tmp_path / "qualtrics_test_data").glob("*.jsonl"))) == 1  # file kept
+
+
+def test_release_keeps_the_saved_file(clean_env, tmp_path):
+    """server.app's release hook only frees memory; withdraw is what deletes."""
+    from server.app import create_app
+
+    folder = tmp_path / "d"
+    inner = create_app(bank_path=DEFAULT_ITEMS, pilot=False, data_dir=folder)
+    c = TestClient(inner)
+    sid = c.post("/session/start", json={"assessment_id": "qualtrics-test-quiz"}).json()
+    sid = sid["session_id"]
+    assert inner.state.release(sid) is not None
+    assert inner.state.release(sid) is None
+    assert [p.stem for p in folder.glob("*.jsonl")] == [sid]

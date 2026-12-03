@@ -22,9 +22,10 @@ It is a separate app, off unless `ADR_QUALTRICS=1`, that refuses pilot mode and 
 ## What the browser gets
 
 Per question: the question text, the options, the question type, "question n of total", and
-the hidden trap text with where it goes. That is the same as our own page, except that it
-does not say how the text is hidden: the Qualtrics server always uses the default way
-(`clip_aria`) and the JavaScript hides it that one way. The trap text has to
+the hidden trap text with where it goes, in a field named `aux` (the same neutral name as
+our own page, so the reply does not label it as hidden). That is the same as our own page,
+except that it does not say how the text is hidden: the Qualtrics server always uses the
+default way (`clip_aria`) and the JavaScript hides it that one way. The trap text has to
 reach the browser, because that is how the trap works.
 
 Never: check names, outcome labels, hiding-mode names, scores, the router's status or decision, item ids,
@@ -34,7 +35,7 @@ and one that finished get the same reply.
 Checked by tests (`tests/test_qualtrics.py`): every reply in full test sessions, in both
 pick modes, plus error replies, is searched for every check name, outcome label and session
 status taken from the code (`adr/contracts`), for the hiding-mode names (clip, clear,
-clip_aria), for field names like score, status or how, for item
+clip_aria), for field names like score, status, how or hidden, for item
 ids and the server's session ids, and for any decimal number. The question JavaScript is
 searched for check names too. Only the Qualtrics origin may call the server from a browser
 (CORS, and other origins are refused). This lock only applies to browsers: a request with no
@@ -74,11 +75,16 @@ because the replies hold nothing secret.
   same as on our own page.
 * The JavaScript and API are public. Anyone with the tunnel address can start sessions and
   read questions; tokens only stop them answering someone else's session. CORS does not stop
-  scripts outside a browser. Open sessions are capped at 200.
+  scripts outside a browser. Open sessions are capped at 200. A session idle for longer than
+  `ADR_QUALTRICS_SESSION_TTL_MIN` minutes (default 60) is dropped from memory and a finished
+  one is dropped at once, so abandoned sessions free their place in the cap. Their saved test
+  files stay. After that, its token no longer works, so withdraw can no longer find it: delete
+  the file in `qualtrics_test_data/` by hand.
 * In router mode a session paused for review ends early, so the number of questions shown
   can hint at the decision. The default (`ADR_PICK=all`) asks every question.
 * `__js_adr_t` in the Qualtrics export could be joined with our server's records while the server
-  runs (the link is kept in memory only, not saved).
+  runs (the link is kept in memory only, not saved, and is forgotten once the session has
+  been idle for the time limit).
 * Reloading the first page before answering starts a second, empty session.
 * Preview runs the survey a second time in a hidden mobile frame. The JavaScript does nothing
   in a hidden frame. Turn Mobile view off: if a mobile frame is visible it can start its own

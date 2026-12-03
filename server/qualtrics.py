@@ -33,6 +33,10 @@ Settings (environment variables):
   ADR_QUALTRICS_ITEMS         Question bank. Default integrations/qualtrics/test_items.json
                               (4 handwritten test questions: two with a decoy, one with a
                               canary).
+  ADR_QUALTRICS_SESSION_TTL_MIN
+                              Minutes a session may sit idle before it is dropped from memory.
+                              Default 60. A finished session is dropped at once. Either way
+                              its saved test file stays; only the token link is forgotten.
   ADR_PICK, ADR_MAP            As for server/app.py.
 Refused with ADR_PILOT=1, ADR_DEBUG_STATE=1 or ADR_DEMO=1, and with ADR_HIDE set to anything
 but clip_aria: hidden text is always hidden the default way, so the reply never has to say how
@@ -50,6 +54,8 @@ from __future__ import annotations
 import os
 import secrets
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -69,6 +75,7 @@ HIDE = "clip_aria"  # the only hiding mode here; question.js hides text this way
 # Folders that hold real people's answers or other runs: never save Qualtrics tests there.
 PROTECTED_DIRS = ("pilot_data", "dry_run_data", "demo_data")
 MAX_OPEN_SESSIONS = 200  # a public tunnel: don't let anyone fill memory with sessions
+DEFAULT_SESSION_TTL_MIN = 60.0  # idle sessions are dropped after this, so the cap frees up
 
 
 # ---------------------------------------------------------------- bodies (what the browser sees)
@@ -85,9 +92,9 @@ class AnswerBody(BaseModel):
     telemetry: Telemetry
 
 
-class Hidden(BaseModel):
-    """Text that goes in the page out of sight (the trap text). Neutral names only; how it is
-    hidden is fixed (HIDE) and never sent."""
+class Aux(BaseModel):
+    """Text that goes in the page out of sight (the trap text). Neutral names only, the same
+    `aux` as the main page; how it is hidden is fixed (HIDE) and never sent."""
 
     text: str
     at: str  # before_stem | after_stem | after_options
@@ -99,7 +106,7 @@ class Question(BaseModel):
     passage: str | None = None
     stem: str
     options: list[str] | None = None
-    hidden: Hidden | None = None
+    aux: Aux | None = None
     n: int  # "Question n of total"
     of: int
 
@@ -114,6 +121,7 @@ class _QSession:
     inner_id: str  # the server's own session id: never sent anywhere
     step: Step  # the server's last step, with its own one-time token: never sent either
     k: str | None  # our token for the open question
+    seen: float  # when it was last used (clock seconds), for the idle time limit
 
 
 # ---------------------------------------------------------------- guards
@@ -148,16 +156,32 @@ def parse_origins(raw: str | None) -> list[str]:
     return origins
 
 
+def parse_ttl_minutes(raw: str | float | None) -> float:
+    """ADR_QUALTRICS_SESSION_TTL_MIN as minutes, default 60; ValueError unless a number > 0."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return DEFAULT_SESSION_TTL_MIN
+    try:
+        minutes = float(raw)
+    except ValueError:
+        minutes = float("nan")
+    if not minutes > 0 or minutes == float("inf"):
+        raise ValueError(f"bad ADR_QUALTRICS_SESSION_TTL_MIN {raw!r}: minutes, a number above 0")
+    return minutes
+
+
 # ---------------------------------------------------------------- app
 def create_qualtrics_app(
     enabled: bool | None = None,
     origins: str | None = None,
     data_dir: str | Path | None = None,
     bank_path: str | Path | None = None,
+    session_ttl_min: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
     **server_kw: Any,
 ) -> FastAPI:
     """Arguments left out come from the environment. `server_kw` goes to server.app.create_app
-    (mechanisms, pick, map_path); pilot, data_dir and hide are always set here."""
+    (mechanisms, pick, map_path); pilot, data_dir and hide are always set here. `clock` is for
+    tests of the idle time limit."""
     if enabled is None:
         enabled = os.environ.get("ADR_QUALTRICS") == "1"
     if not enabled:
@@ -172,6 +196,8 @@ def create_qualtrics_app(
                             else os.environ.get("ADR_QUALTRICS_ORIGIN"))
     folder = check_data_dir(data_dir or os.environ.get("ADR_QUALTRICS_DATA_DIR")
                             or DEFAULT_DATA_DIR)
+    ttl = 60 * parse_ttl_minutes(session_ttl_min if session_ttl_min is not None
+                                 else os.environ.get("ADR_QUALTRICS_SESSION_TTL_MIN"))
     bank_path = bank_path or os.environ.get("ADR_QUALTRICS_ITEMS") or DEFAULT_ITEMS
     _, assessments = load_bank(bank_path)
     flow = load_flow(bank_path, assessments)
@@ -181,8 +207,13 @@ def create_qualtrics_app(
                        **server_kw)
     ep = {r.name: r.endpoint for r in inner.routes if hasattr(r, "endpoint")}
     inner_start, inner_respond, inner_withdraw = ep["start"], ep["respond"], ep["withdraw"]
+    inner_release = inner.state.release  # frees the server's memory, keeps the saved file
 
+    # Open sessions, by our token. A finished one moves to `finished` at once (only its server
+    # session id, so withdraw can still delete the file, and a reload still gets "done"); it no
+    # longer counts against the cap. Both forget a token after `ttl` seconds without a call.
     sessions: dict[str, _QSession] = {}
+    finished: dict[str, tuple[str, float]] = {}  # token -> (server session id, last used)
     lock = threading.Lock()
 
     app = FastAPI(title="Survey server", docs_url=None, redoc_url=None, openapi_url=None)
@@ -203,45 +234,69 @@ def create_qualtrics_app(
             return JSONResponse({"detail": "origin not allowed"}, status_code=403)
         return await call_next(request)
 
-    def get(t: str) -> _QSession:
-        s = sessions.get(t)
-        if s is None:
-            raise HTTPException(404, "unknown or finished session")
-        return s
+    def prune(now: float) -> None:
+        """Forget sessions idle longer than the time limit (call with the lock held)."""
+        for t in [t for t, s in sessions.items() if now - s.seen > ttl]:
+            inner_release(sessions.pop(t).inner_id)
+        for t in [t for t, (_, seen) in finished.items() if now - seen > ttl]:
+            del finished[t]
 
-    def keep(s: _QSession, step: Step) -> None:
+    def get(t: str) -> _QSession | None:
+        """The open session for `t`, None if it finished; 404 if unknown or expired. Call with
+        the lock held."""
+        now = clock()
+        prune(now)
+        s = sessions.get(t)
+        if s is not None:
+            s.seen = now
+            return s
+        if t in finished:
+            finished[t] = (finished[t][0], now)
+            return None
+        raise HTTPException(404, "unknown or finished session")
+
+    def keep(t: str, s: _QSession, step: Step) -> None:
         s.step = step
-        s.k = None if step.finished else secrets.token_urlsafe(16)
+        if step.finished:  # release it now: out of memory and off the cap
+            s.k = None
+            del sessions[t]
+            inner_release(s.inner_id)
+            finished[t] = (s.inner_id, s.seen)
+        else:
+            s.k = secrets.token_urlsafe(16)
 
     @app.post("/qualtrics/start")
     def start() -> SessionToken:
         with lock:
-            if sum(not s.step.finished for s in sessions.values()) >= MAX_OPEN_SESSIONS:
+            now = clock()
+            prune(now)
+            if len(sessions) >= MAX_OPEN_SESSIONS:
                 raise HTTPException(503, "too many open test sessions")
             step = inner_start(StartRequest(assessment_id=first))
             t = secrets.token_urlsafe(24)
-            s = sessions[t] = _QSession(inner_id=step.session_id, step=step, k=None)
-            keep(s, step)
+            s = sessions[t] = _QSession(inner_id=step.session_id, step=step, k=None, seen=now)
+            keep(t, s, step)
         return SessionToken(t=t)
 
     @app.post("/qualtrics/next")
     def next_question(body: SessionToken) -> Next:
         """The open question, again on a page reload (same k), or done."""
-        s = get(body.t)
-        item = s.step.item
-        if s.step.finished or item is None:
-            return Next(done=True)
-        hidden = Hidden(text=item.aux.text, at=item.aux.at) if item.aux else None
-        return Next(done=False, q=Question(
-            k=s.k, type=item.item_type, passage=item.passage, stem=item.stem,
-            options=item.options, hidden=hidden, n=item.position, of=item.total,
-        ))
+        with lock:
+            s = get(body.t)
+            item = s.step.item if s else None
+            if s is None or item is None:
+                return Next(done=True)
+            aux = Aux(text=item.aux.text, at=item.aux.at) if item.aux else None
+            return Next(done=False, q=Question(
+                k=s.k, type=item.item_type, passage=item.passage, stem=item.stem,
+                options=item.options, aux=aux, n=item.position, of=item.total,
+            ))
 
     @app.post("/qualtrics/answer")
     def answer(body: AnswerBody) -> dict[str, bool]:
         with lock:
             s = get(body.t)
-            if s.step.finished or s.k is None or not secrets.compare_digest(body.k, s.k):
+            if s is None or s.k is None or not secrets.compare_digest(body.k, s.k):
                 raise HTTPException(409, "that question is no longer open")
             req = RespondRequest(token=s.step.item.token, answer=body.answer,
                                  telemetry=body.telemetry)
@@ -251,18 +306,20 @@ def create_qualtrics_app(
                 raise HTTPException(422 if e.status_code == 422 else 409,
                                     "not a valid answer" if e.status_code == 422
                                     else "that question is no longer open") from None
-            keep(s, step)
+            keep(body.t, s, step)
         return {"ok": True}
 
     @app.post("/qualtrics/withdraw")
     def withdraw(body: SessionToken) -> dict[str, bool]:
         """Delete the session and its saved answers (the test file in the Qualtrics folder)."""
         with lock:
+            prune(clock())
             s = sessions.pop(body.t, None)
-            if s is None:
+            done = finished.pop(body.t, None)
+            if s is None and done is None:
                 raise HTTPException(404, "unknown or finished session")
             try:
-                inner_withdraw(s.inner_id)
+                inner_withdraw(s.inner_id if s else done[0])
             except HTTPException:
                 pass
         return {"ok": True}

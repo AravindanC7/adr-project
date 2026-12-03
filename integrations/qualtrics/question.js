@@ -80,8 +80,8 @@ Qualtrics.SurveyEngine.addOnload(function () {
   // Text that is in the page but out of sight, as the main page does it by default
   // (frontend/style.css): clipped to nothing and kept from screen readers. The Qualtrics
   // server always uses this one way, so the reply does not say how.
-  function hiddenNode(h) {
-    var n = el("div", h.text);
+  function auxNode(a) {
+    var n = el("div", a.text);
     n.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;padding:0;" +
                       "border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;";
     n.setAttribute("aria-hidden", "true");
@@ -164,10 +164,10 @@ Qualtrics.SurveyEngine.addOnload(function () {
     area.addEventListener("paste", function () { state.pastes += 1; });
     window.addEventListener("blur", function () { state.blurs += 1; });
 
-    if (item.hidden && item.hidden.at === "before_stem") parts.splice(parts.length - 1, 0, hiddenNode(item.hidden));
-    if (item.hidden && item.hidden.at === "after_stem") parts.push(hiddenNode(item.hidden));
+    if (item.aux && item.aux.at === "before_stem") parts.splice(parts.length - 1, 0, auxNode(item.aux));
+    if (item.aux && item.aux.at === "after_stem") parts.push(auxNode(item.aux));
     parts.push(area);
-    if (item.hidden && item.hidden.at === "after_options") parts.push(hiddenNode(item.hidden));
+    if (item.aux && item.aux.at === "after_options") parts.push(auxNode(item.aux));
     parts.push(el("p", "Question " + item.n + " of " + item.of));
     parts.push(nextBtn);
     textBox.replaceChildren.apply(textBox, parts);

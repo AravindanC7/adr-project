@@ -34,6 +34,10 @@ Sessions are saved to `qualtrics_test_data/` (gitignored). The server refuses to
 `ADR_PILOT=1`, `ADR_DEBUG_STATE=1` or `ADR_DEMO=1`, with `ADR_HIDE` set to anything but
 `clip_aria`, or with a data folder inside `pilot_data/`, `dry_run_data/` or `demo_data/`.
 
+At most 200 sessions can be open at once. A session nobody has used for 60 minutes is dropped
+from memory (set `ADR_QUALTRICS_SESSION_TTL_MIN` to change the minutes), and a finished one is
+dropped straight away, so abandoned previews do not use up the 200. The saved test files stay.
+
 ## 2. Put it behind an HTTPS tunnel
 
 Qualtrics pages are HTTPS, so the browser only calls an HTTPS server. Use one of these
