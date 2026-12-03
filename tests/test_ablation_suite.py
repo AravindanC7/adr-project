@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -38,11 +40,11 @@ def test_suite_covers_every_requested_configuration():
 
 def test_wrapper_adds_suite_flags_without_overriding_explicit_choices():
     got = ablation_suite.suite_args(["--ai-outcomes", "a", "--pilot-outcomes", "p"])
-    assert got[-8:] == [
+    assert got[4:] == [
         "--cap-variant", "per_mech", "no_cap", "--ablations", "all",
         "--drop-mechanisms", ablation_suite.MECHANISMS,
         "--keep-only-mechanisms", ablation_suite.MECHANISMS,
-    ][-8:]
+    ]
 
     explicit = [
         "--ai-outcomes", "a", "--pilot-outcomes", "p", "--ablations", "cap_0_50",
@@ -51,3 +53,17 @@ def test_wrapper_adds_suite_flags_without_overriding_explicit_choices():
     got = ablation_suite.suite_args(explicit)
     assert got.count("--ablations") == 1 and got.count("--drop-mechanisms") == 1
     assert "cap_0_50" in got and "decoy" in got
+
+    equals = ablation_suite.suite_args(
+        ["--ai-outcomes", "a", "--pilot-outcomes", "p", "--ablations=cap_0_80"]
+    )
+    assert equals.count("--ablations") == 0
+    assert "--ablations=cap_0_80" in equals and "all" not in equals
+
+
+def test_wrapper_refuses_heldout_final_evaluation():
+    for spelling in ("--final", "--final=true"):
+        with pytest.raises(SystemExit, match="calibration-split only"):
+            ablation_suite.suite_args(
+                ["--ai-outcomes", "a", "--pilot-outcomes", "p", spelling]
+            )
