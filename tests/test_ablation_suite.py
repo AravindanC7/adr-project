@@ -1,0 +1,53 @@
+"""The mentor-requested suite is replay-only and leaves the frozen defaults unchanged."""
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import ablation_suite
+import run_real_router
+
+from adr.router.core import RouterConfig
+
+
+def test_frozen_defaults_are_unchanged():
+    args = run_real_router.build_parser().parse_args(
+        ["--ai-outcomes", "ai.parquet", "--pilot-outcomes", "pilot.parquet"]
+    )
+    assert args.cap_variant == ["per_mech"]
+    assert args.ablations == []
+    assert args.drop_mechanisms is None
+    assert args.keep_only_mechanisms is None
+    assert RouterConfig().mech_cap_frac == 0.65
+    assert RouterConfig().clear is True
+
+
+def test_suite_covers_every_requested_configuration():
+    configs = run_real_router.CONFIG_ABLATIONS
+    assert configs["cap_0_50"][1] == {"mech_cap_frac": 0.50}
+    assert configs["cap_0_80"][1] == {"mech_cap_frac": 0.80}
+    assert configs["no_cap"][1] == {"mech_cap_frac": None}
+    assert configs["no_clearing"][1] == {"clear": False}
+    assert configs["two_check_clearing"][1] == {"neg_floor_frac": 0.65}
+    assert configs["no_burden_penalty"][1] == {"lambda_burden": 0.0}
+    assert configs["no_fp_penalty"][1] == {"lambda_fp": 0.0}
+    assert configs["no_penalties"][1] == {"lambda_burden": 0.0, "lambda_fp": 0.0}
+
+
+def test_wrapper_adds_suite_flags_without_overriding_explicit_choices():
+    got = ablation_suite.suite_args(["--ai-outcomes", "a", "--pilot-outcomes", "p"])
+    assert got[-8:] == [
+        "--cap-variant", "per_mech", "no_cap", "--ablations", "all",
+        "--drop-mechanisms", ablation_suite.MECHANISMS,
+        "--keep-only-mechanisms", ablation_suite.MECHANISMS,
+    ][-8:]
+
+    explicit = [
+        "--ai-outcomes", "a", "--pilot-outcomes", "p", "--ablations", "cap_0_50",
+        "--drop-mechanisms", "decoy",
+    ]
+    got = ablation_suite.suite_args(explicit)
+    assert got.count("--ablations") == 1 and got.count("--drop-mechanisms") == 1
+    assert "cap_0_50" in got and "decoy" in got
