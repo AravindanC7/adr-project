@@ -15,6 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_real_router
 
 MECHANISMS = "decoy,opinion_trap,canary,style,behaviour"
+REFERENCE_ALL = "results/real-router/rq2-l012-floor750-reopen-all"
+REFERENCE_NO_LOW_EFFORT = (
+    "results/real-router/rq2-l012-floor750-reopen-no-low-effort"
+)
 
 
 def _supplied(argv: list[str], flag: str) -> bool:
@@ -29,6 +33,14 @@ def suite_args(argv: list[str]) -> list[str]:
             "mentor ablations are calibration-split only: --final is refused so the frozen "
             "Claude/OSMI evaluation is never rerun or tuned on"
         )
+    # argparse accepts unambiguous abbreviations by default, so a spelling such as ``--fin``
+    # must be refused too.  Parsing here uses exactly the runner's command line contract.
+    parsed = run_real_router.build_parser().parse_args(argv)
+    if parsed.final:
+        raise SystemExit(
+            "mentor ablations are calibration-split only: --final is refused so the frozen "
+            "Claude/OSMI evaluation is never rerun or tuned on"
+        )
     out = list(argv)
     defaults = {
         "--cap-variant": ["per_mech", "no_cap"],
@@ -39,6 +51,9 @@ def suite_args(argv: list[str]) -> list[str]:
     for flag, values in defaults.items():
         if not _supplied(out, flag):
             out.extend([flag, *values])
+    if not _supplied(out, "--frozen-reference"):
+        reference = REFERENCE_NO_LOW_EFFORT if parsed.exclude_sessions else REFERENCE_ALL
+        out.extend(["--frozen-reference", reference])
     return out
 
 

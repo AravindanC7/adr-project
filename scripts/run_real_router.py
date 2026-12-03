@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import multiprocessing
 import sys
 from collections.abc import Callable
@@ -322,6 +323,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="extra replay-only router configurations, or 'all': cap at 0.50A / 0.80A / none, "
         "clearing off, negative floor 0.65B, and burden / false-positive penalties off. The "
         "frozen default stays the headline and is never changed",
+    )
+    ap.add_argument(
+        "--frozen-reference",
+        help="directory of the matching frozen calibration run. Before any ablation table is "
+        "written, the main router's A_0.05/A_0.01 thresholds and TPR must reproduce its "
+        "thresholds.csv exactly (apart from floating-point serialization)",
     )
     ap.add_argument(
         "--jobs",
@@ -608,6 +615,8 @@ def main() -> None:
     done = run_tasks(tasks, steps_dir, args.jobs, args.resume, args.seed)
 
     results: dict[str, dict] = {name: done[f"policy-{name}"] for name in COMPARE}
+    if args.frozen_reference:
+        check_frozen_reference(results["router"], Path(args.frozen_reference))
     for v in variants_cap[1:]:
         results[ABLATIONS.get(v, f"router[{v}]")] = done[f"cap-{v}"]
     for name in ablation_names:
@@ -702,6 +711,9 @@ def main() -> None:
                 {
                     "kind": kind,
                     "label": "frozen policy (reference)" if name == "router" else exploratory,
+                    "threshold_source": (
+                        "frozen" if name == "router" else "recalibrated (same procedure)"
+                    ),
                     "ablation": name,
                     "threshold": threshold,
                     "A": value["A"],
@@ -717,6 +729,7 @@ def main() -> None:
             {
                 "kind": "drop_one",
                 "label": exploratory,
+                "threshold_source": "recalibrated (same procedure)",
                 "ablation": f"drop:{row['dropped']}",
                 **row,
             }
@@ -1215,6 +1228,42 @@ def write_thresholds(results: dict[str, dict], out: Path) -> None:
                 }
             )
     pd.DataFrame(rows).to_csv(out / "thresholds.csv", index=False)
+
+
+def check_frozen_reference(main: dict, reference_dir: Path) -> None:
+    """Stop ablation reporting unless the main row reproduces the matching #51 run.
+
+    Each ablation recalibrates its own threshold, but the unchanged router first has to match the
+    stored calibration run.  This prevents a different input set, fold assignment or router
+    default from being silently presented as a like-for-like ablation.
+    """
+    path = reference_dir / "thresholds.csv"
+    if not path.is_file():
+        raise SystemExit(f"frozen reference is missing {path}")
+    stored = pd.read_csv(path)
+    required = {"policy", "threshold", "A", "tpr"}
+    if not required <= set(stored):
+        raise SystemExit(
+            f"frozen reference {path} lacks columns {sorted(required - set(stored))}"
+        )
+    stored = stored[
+        stored["policy"].eq("router") & stored["threshold"].isin(("A_0.05", "A_0.01"))
+    ]
+    if set(stored["threshold"]) != {"A_0.05", "A_0.01"} or len(stored) != 2:
+        raise SystemExit(f"frozen reference {path} needs one router row for A_0.05 and A_0.01")
+    mismatches = []
+    for threshold in ("A_0.05", "A_0.01"):
+        expected = stored[stored["threshold"].eq(threshold)].iloc[0]
+        actual = main["results"][threshold]
+        for field in ("A", "tpr"):
+            want, got = float(expected[field]), float(actual[field])
+            if not math.isclose(got, want, rel_tol=0.0, abs_tol=1e-12):
+                mismatches.append(f"{threshold}.{field}: frozen {want:.17g}, current {got:.17g}")
+    if mismatches:
+        raise SystemExit(
+            "main router does not reproduce the frozen calibration run; refusing ablation "
+            "outputs:\n  " + "\n  ".join(mismatches)
+        )
 
 
 if __name__ == "__main__":
