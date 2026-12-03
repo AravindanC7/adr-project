@@ -1,0 +1,176 @@
+/* Qualtrics question JavaScript for the ADR prototype (mentor request 6).
+ * Test data only (D6 agreed by team, Dec 2). See integrations/qualtrics/README.md.
+ *
+ * Paste this, unchanged, into EVERY question of the test survey (question type Text/Graphic,
+ * one question per page). Set SERVER below to the HTTPS tunnel address.
+ *
+ * What it does on each page:
+ *   1. Reads the opaque session token from embedded data field adr_t. On the first page it is
+ *      empty, so it asks the server to start a session and saves the new token in adr_t.
+ *   2. Asks the server for the open question and draws it in this Qualtrics question.
+ *   3. Hides Qualtrics' Next button and shows its own. Pressing it sends the answer to the
+ *      server first, then moves Qualtrics on to the next page.
+ * The answer itself goes only to our server; Qualtrics keeps only adr_t.
+ */
+Qualtrics.SurveyEngine.addOnload(function () {
+  var SERVER = "https://REPLACE-ME.trycloudflare.com";   // no trailing slash
+  var q = this;
+  var token = "${e://Field/adr_t}";   // piped text: filled in by Qualtrics on each page
+  var box = q.getQuestionContainer();
+  var textBox = q.getQuestionTextContainer();
+  var state = { k: null, sent: false, getAnswer: null, t0: Date.now(),
+                keys: 0, pastes: 0, blurs: 0, firstKey: null };
+  q.adrState = state;
+  q.hideNextButton();
+
+  function post(path, body) {
+    return fetch(SERVER + "/qualtrics/" + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+      credentials: "omit",
+      keepalive: true
+    }).then(function (r) {
+      if (!r.ok) throw new Error("server said " + r.status);
+      return r.json();
+    });
+  }
+
+  function el(tag, text) {
+    var n = document.createElement(tag);
+    if (text !== undefined && text !== null) n.textContent = text;   // never innerHTML
+    return n;
+  }
+
+  function message(text) {
+    textBox.replaceChildren(el("p", text));
+    q.showNextButton();
+  }
+
+  // Text that is in the page but out of sight, as the main page does it (frontend/style.css).
+  function hiddenNode(h) {
+    var n = el("div", h.text);
+    if (h.how === "clear") {
+      n.style.color = "transparent";
+      n.style.fontSize = "0.85rem";
+    } else {
+      n.style.cssText = "position:absolute;width:1px;height:1px;margin:-1px;padding:0;" +
+                        "border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;";
+      if (h.how === "clip_aria") n.setAttribute("aria-hidden", "true");
+    }
+    return n;
+  }
+
+  function choices(options, area, onChange) {
+    var name = "adr-" + q.questionId;
+    var picked = null;
+    options.forEach(function (text, i) {
+      var label = el("label");
+      label.style.display = "block";
+      label.style.margin = "6px 0";
+      var input = el("input");
+      input.type = "radio";
+      input.name = name;
+      input.addEventListener("change", function () { picked = i; onChange(); });
+      label.appendChild(input);
+      label.appendChild(document.createTextNode(" " + text));
+      area.appendChild(label);
+    });
+    return function () { return picked; };
+  }
+
+  function draw(item) {
+    state.k = item.k;
+    var parts = [];
+    if (item.passage) parts.push(el("p", item.passage));
+    var stem = el("p", item.stem);
+    stem.style.fontWeight = "bold";
+    parts.push(stem);
+    var area = el("div");
+    var nextBtn = el("button", "Next");
+    nextBtn.type = "button";
+    nextBtn.disabled = true;
+    function refresh() { nextBtn.disabled = state.getAnswer() === null; }
+
+    if (item.type === "mcq" || item.type === "likert") {
+      state.getAnswer = choices(item.options, area, refresh);
+    } else if (item.type === "numeric") {
+      var num = el("input");
+      num.type = "number";
+      num.addEventListener("input", refresh);
+      area.appendChild(num);
+      state.getAnswer = function () {
+        var v = parseFloat(num.value);
+        return isFinite(v) ? v : null;
+      };
+    } else if (item.type === "open_text") {
+      var ta = el("textarea");
+      ta.rows = 4;
+      ta.style.width = "100%";
+      ta.addEventListener("input", refresh);
+      area.appendChild(ta);
+      state.getAnswer = function () { return ta.value.trim() ? ta.value : null; };
+    } else {
+      message("This question type is not supported in the prototype. Please press Next.");
+      return;
+    }
+
+    // Telemetry: counts and timings only, never what was typed or pasted.
+    area.addEventListener("keydown", function () {
+      state.keys += 1;
+      if (state.firstKey === null) state.firstKey = Date.now() - state.t0;
+    });
+    area.addEventListener("paste", function () { state.pastes += 1; });
+    window.addEventListener("blur", function () { state.blurs += 1; });
+
+    if (item.hidden && item.hidden.at === "before_stem") parts.splice(parts.length - 1, 0, hiddenNode(item.hidden));
+    if (item.hidden && item.hidden.at === "after_stem") parts.push(hiddenNode(item.hidden));
+    parts.push(area);
+    if (item.hidden && item.hidden.at === "after_options") parts.push(hiddenNode(item.hidden));
+    parts.push(el("p", "Question " + item.n + " of " + item.of));
+    parts.push(nextBtn);
+    textBox.replaceChildren.apply(textBox, parts);
+
+    nextBtn.addEventListener("click", function () {
+      nextBtn.disabled = true;
+      send().then(function () { q.clickNextButton(); }).catch(function () {
+        nextBtn.disabled = false;
+        message("Your answer could not be sent. Please tell the study team.");
+      });
+    });
+  }
+
+  function send() {
+    if (state.sent || state.k === null) return Promise.resolve();
+    var answer = state.getAnswer();
+    if (answer === null) return Promise.resolve();
+    state.sent = true;
+    var telemetry = { time_on_item_ms: Date.now() - state.t0, keystroke_count: state.keys,
+                      paste_events: state.pastes, focus_loss_count: state.blurs };
+    if (state.firstKey !== null) telemetry.first_key_ms = state.firstKey;
+    return post("answer", { t: token, k: state.k, answer: answer, telemetry: telemetry });
+  }
+  state.send = send;
+
+  var ready = token
+    ? Promise.resolve(token)
+    : post("start").then(function (r) {
+        Qualtrics.SurveyEngine.setEmbeddedData("adr_t", r.t);   // the only thing Qualtrics keeps
+        return r.t;
+      });
+  ready.then(function (t) {
+    token = t;
+    return post("next", { t: t });
+  }).then(function (r) {
+    if (r.done) message("Thank you. Please press Next.");   // same whether finished or paused
+    else draw(r.q);
+  }).catch(function () {
+    message("The question could not be loaded. Please tell the study team, then press Next.");
+  });
+});
+
+Qualtrics.SurveyEngine.addOnPageSubmit(function (type) {
+  // Our own Next button has already sent the answer. If the page is submitted some other way
+  // (for example a page timer), send what there is; keepalive lets it finish after the page goes.
+  if (type === "next" && this.adrState && this.adrState.send) this.adrState.send();
+});
