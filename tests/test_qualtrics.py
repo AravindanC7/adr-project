@@ -94,6 +94,22 @@ def test_refuses_the_pilot_data_dir(clean_env, tmp_path, monkeypatch):
         make(tmp_path, data_dir=tmp_path / "answers")
 
 
+@pytest.mark.parametrize("var", ["ADR_DATA_DIR", "ADR_DEMO_DATA_DIR"])
+@pytest.mark.parametrize("where", ["same", "inside", "around"])
+def test_refuses_folders_overlapping_other_data_dirs(clean_env, tmp_path, monkeypatch, var, where):
+    """Overlap in either direction, not just the same folder: real/qualtrics, or a parent."""
+    monkeypatch.setenv(var, str(tmp_path / "real"))
+    folder = {"same": tmp_path / "real", "inside": tmp_path / "real" / "qualtrics",
+              "around": tmp_path}[where]
+    with pytest.raises(ValueError, match=var):
+        make(tmp_path, data_dir=folder)
+
+
+def test_accepts_a_sibling_of_the_real_data_dir(clean_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("ADR_DATA_DIR", str(tmp_path / "real"))
+    assert make(tmp_path, data_dir=tmp_path / "qualtrics_test_data") is not None
+
+
 @pytest.mark.parametrize("origins", ["", "*", "http://asuengineering.co1.qualtrics.com",
                                      "https://asuengineering.co1.qualtrics.com/jfe",
                                      "https://*.qualtrics.com"])

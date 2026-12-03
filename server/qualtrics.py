@@ -118,15 +118,21 @@ class _QSession:
 
 # ---------------------------------------------------------------- guards
 def check_data_dir(path: str | Path) -> Path:
-    """The Qualtrics test folder, or ValueError if it could mix with other data."""
+    """The Qualtrics test folder, or ValueError if it could mix with other data: inside
+    pilot_data/, dry_run_data/ or demo_data/, or overlapping ADR_DATA_DIR or ADR_DEMO_DATA_DIR
+    in either direction (the same folder, inside it, or a folder that contains it)."""
     folder = Path(path).resolve()
     if any(part in PROTECTED_DIRS for part in folder.parts):
         raise ValueError(f"Qualtrics folder {folder} is inside {'/'.join(PROTECTED_DIRS)}; "
                          "use qualtrics_test_data/ (the default)")
     for var in ("ADR_DATA_DIR", "ADR_DEMO_DATA_DIR"):
         other = os.environ.get(var)
-        if other and Path(other).resolve() == folder:
-            raise ValueError(f"Qualtrics folder {folder} is {var}; give it its own folder")
+        if not other:
+            continue
+        other_dir = Path(other).resolve()
+        if folder.is_relative_to(other_dir) or other_dir.is_relative_to(folder):
+            raise ValueError(f"Qualtrics folder {folder} overlaps {var} {other_dir}; give it "
+                             "its own folder, outside it and not around it")
     return folder
 
 

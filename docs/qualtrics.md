@@ -36,8 +36,10 @@ pick modes, plus error replies, is searched for every check name, outcome label 
 status taken from the code (`adr/contracts`), for the hiding-mode names (clip, clear,
 clip_aria), for field names like score, status or how, for item
 ids and the server's session ids, and for any decimal number. The question JavaScript is
-searched for check names too. Only the Qualtrics origin may call the server (CORS, and other
-origins are refused).
+searched for check names too. Only the Qualtrics origin may call the server from a browser
+(CORS, and other origins are refused). This lock only applies to browsers: a request with no
+Origin header, such as curl against the tunnel address, is let through. That is not a leak,
+because the replies hold nothing secret.
 
 ## What Qualtrics stores and sees
 
