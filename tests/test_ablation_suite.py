@@ -44,6 +44,7 @@ def test_wrapper_adds_suite_flags_without_overriding_explicit_choices():
         "--cap-variant", "per_mech", "no_cap", "--ablations", "all",
         "--drop-mechanisms", ablation_suite.MECHANISMS,
         "--keep-only-mechanisms", ablation_suite.MECHANISMS,
+        "--frozen-reference", ablation_suite.REFERENCE_ALL,
     ]
 
     explicit = [
@@ -62,8 +63,23 @@ def test_wrapper_adds_suite_flags_without_overriding_explicit_choices():
 
 
 def test_wrapper_refuses_heldout_final_evaluation():
-    for spelling in ("--final", "--final=true"):
+    for spelling in ("--final", "--final=true", "--fin"):
         with pytest.raises(SystemExit, match="calibration-split only"):
             ablation_suite.suite_args(
                 ["--ai-outcomes", "a", "--pilot-outcomes", "p", spelling]
             )
+
+
+def test_wrapper_selects_the_matching_no_low_effort_reference():
+    got = ablation_suite.suite_args(
+        [
+            "--ai-outcomes",
+            "a",
+            "--pilot-outcomes",
+            "p",
+            "--exclude-sessions",
+            "pilot_data/low_effort_ids.txt",
+        ]
+    )
+    i = got.index("--frozen-reference")
+    assert got[i + 1] == ablation_suite.REFERENCE_NO_LOW_EFFORT
