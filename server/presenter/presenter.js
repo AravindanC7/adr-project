@@ -9,16 +9,67 @@ const key = new URLSearchParams(location.hash.slice(1)).get("key") || "";
 let picked = null;      // session the presenter clicked; null = follow the newest
 let thresholds = null;
 
+// Decision while the session is running.
 const LABEL = {
   active: "Collecting evidence",
   escalated: "Escalated: harder checks",
   review: "Paused for human review",
   cleared: "Cleared",
 };
+// Decision once every question is answered (the server's `final`).
+const FINAL = {
+  review: "Paused for human review",
+  cleared: "Finished: cleared",
+  undecided: "Finished: no decision (score between the lines)",
+};
+const SHORT = { active: "active", escalated: "escalated", review: "paused", cleared: "cleared" };
+
+// Plain words for the raw labels the server sends.
+const CHECK = {
+  canary: "hidden code",
+  decoy: "decoy option",
+  behaviour: "typing behaviour",
+  style: "writing style",
+  opinion_trap: "opinion trap",
+  glitch_token: "glitch token",
+  plain: "no check",
+};
+const OUTCOME = {
+  clean: "no hidden code",
+  followed_instruction: "included the hidden code",
+  leaked: "mentioned the hidden line",
+  paste: "pasted",
+  focus_loss: "left the page",
+  too_fast: "too fast",
+  normal: "normal",
+  picked_decoy: "picked the decoy",
+  picked_correct: "picked the right answer",
+  picked_other: "picked another answer",
+  implausible: "implausible",
+  contradiction: "contradicts itself",
+  plausible: "plausible",
+  anomalous: "anomalous",
+  high: "AI-like",
+  mid: "unsure",
+  low: "human-like",
+  none: "-",
+};
+const TYPE = {
+  open_text: "open-text",
+  mcq: "multiple-choice",
+  likert: "agree/disagree",
+  ranking: "ranking",
+  numeric: "number",
+};
+const word = (map, raw) => map[raw] || String(raw).replace(/_/g, " ");
+const article = (w) => (/^[aeiou]/i.test(w) ? "an" : "a");
+
+class KeyError extends Error {}
 
 async function api(path, method = "GET") {
   const res = await fetch(path, { method, headers: { "X-Presenter-Key": key } });
-  if (!res.ok) throw new Error(res.status === 403 ? "Wrong or missing presenter key (add #key=... to the address)." : `Server error ${res.status}`);
+  if (res.status === 403) throw new KeyError();
+  if (!res.ok) throw new Error(`Server error ${res.status}`);
   return res.json();
 }
 
@@ -34,45 +85,81 @@ function place(score) {
   return `${Math.max(0, Math.min(100, ((score - lo) / (hi - lo)) * 100))}%`;
 }
 
+// Badge class and text for a session: its final state once finished, else its live status.
+function badge(s) {
+  if (s.final === "undecided") return { cls: "finished", text: "finished" };
+  return { cls: s.status, text: SHORT[s.status] || s.status };
+}
+
 function drawList(sessions, shown) {
   $("none").hidden = sessions.length > 0;
   $("list").replaceChildren(...sessions.map((s) => {
+    const b = badge(s);
     const li = el("li", { className: s.session_id === shown ? "on" : "" },
       el("span", { textContent: `${s.session_id.slice(0, 6)} · ${s.answered}/${s.total}` }),
-      el("span", { className: `badge ${s.status}`, textContent: s.status }));
+      el("span", { className: `badge ${b.cls}`, textContent: b.text }));
     li.addEventListener("click", () => { picked = s.session_id; tick(); });
     return li;
   }));
 }
 
+// "Cleared at Q4 → reopened at Q5": every change of decision, so nothing flips silently.
+function history(timeline) {
+  if (!timeline.length) return "";
+  return "History: " + timeline.map((t) => {
+    const what = t.from === "cleared" && t.to !== "review" ? `reopened (${SHORT[t.to]})` : SHORT[t.to];
+    return `${what} at Q${t.question}`;
+  }).join(" → ");
+}
+
 function drawDetail(d) {
   $("detail").hidden = false;
-  $("decision").replaceChildren(el("span", { className: `badge ${d.status}`, textContent: d.status }),
-    ` ${LABEL[d.status] || d.status}`);
+  const b = badge(d);
+  $("decision").replaceChildren(el("span", { className: `badge ${b.cls}`, textContent: b.text }),
+    ` ${d.final ? FINAL[d.final] : LABEL[d.status] || d.status}`);
+  $("history").textContent = history(d.timeline);
+  $("history").hidden = !d.timeline.length;
   $("mark-clear").style.left = place(thresholds.clear);
+  $("mark-escalate").style.left = place(thresholds.escalate);
   $("mark-review").style.left = place(thresholds.review);
   $("dot").style.left = place(d.score);
   $("dot").title = `score ${d.score}`;
   if (d.showing_now) {
-    const why = d.candidates.length ? ` (router's top picks: ${d.candidates.map((c) => c.mechanism).join(", ")})` : "";
-    $("now").textContent = `Showing now: ${d.showing_now.check} on a ${d.showing_now.item_type} question${why}.`;
+    const type = word(TYPE, d.showing_now.item_type);
+    const why = d.candidates.length ? ` (router's top picks: ${d.candidates.map((c) => word(CHECK, c.mechanism)).join(", ")})` : "";
+    $("now").textContent = `Showing now: ${word(CHECK, d.showing_now.check)} on ${article(type)} ${type} question${why}.`;
   } else {
-    $("now").textContent = d.status === "review" ? "Session stopped: paused for review." : "Session finished.";
+    $("now").textContent = d.final === "review"
+      ? "Session stopped early: paused for review."
+      : `Session finished, score ${d.score.toFixed(2)}.`;
   }
-  $("steps").replaceChildren(...d.steps.map((s) => el("tr", {},
-    el("td", { textContent: s.question }),
-    el("td", { textContent: s.item_type }),
-    el("td", { textContent: s.check }),
-    el("td", { textContent: s.outcome }),
-    el("td", { className: `num ${s.delta > 0 ? "up" : s.delta < 0 ? "down" : ""}`, textContent: (s.delta > 0 ? "+" : "") + s.delta.toFixed(2) }),
-    el("td", { className: "num", textContent: s.score.toFixed(2) }))));
+  let last = "active";
+  $("steps").replaceChildren(...d.steps.map((s) => {
+    const changed = s.status !== last;
+    last = s.status;
+    return el("tr", {},
+      el("td", { textContent: s.question }),
+      el("td", { textContent: word(TYPE, s.item_type) }),
+      el("td", { textContent: word(CHECK, s.check) }),
+      el("td", { textContent: word(OUTCOME, s.outcome) }),
+      el("td", { className: `num ${s.delta > 0 ? "up" : s.delta < 0 ? "down" : ""}`, textContent: (s.delta > 0 ? "+" : "") + s.delta.toFixed(2) }),
+      el("td", { className: "num", textContent: s.score.toFixed(2) }),
+      el("td", {}, changed ? el("span", { className: `badge ${s.status}`, textContent: SHORT[s.status] || s.status }) : ""));
+  }));
+}
+
+function showKeyProblem(on) {
+  $("keyerr").hidden = !on;
+  $("main").hidden = on;
+  $("reset").hidden = on;
 }
 
 async function tick() {
   try {
     const all = await api("/presenter/api/sessions");
+    showKeyProblem(false);
     thresholds = all.thresholds;
-    $("map").textContent = `map ${all.map.version} · pause at ${thresholds.review} · clear at ${thresholds.clear}`;
+    $("map").textContent = `map ${all.map.version} · pause at ${thresholds.review} · escalate at ${thresholds.escalate} · clear at ${thresholds.clear}`;
     if (picked && !all.sessions.some((s) => s.session_id === picked)) picked = null;
     const shown = picked || (all.sessions[0] && all.sessions[0].session_id);
     drawList(all.sessions, shown);
@@ -80,20 +167,40 @@ async function tick() {
     else $("detail").hidden = true;
     $("err").textContent = "";
   } catch (e) {
-    $("err").textContent = e.message;
+    if (e instanceof KeyError) showKeyProblem(true);
+    else if (e instanceof TypeError) $("err").textContent = "Can't reach the server. Is the terminal still open?";
+    else $("err").textContent = e.message;
   }
 }
 
+// Two clicks, no pop-up: the first arms the button for 4 seconds, the second resets.
+let armed = null;
+function disarm() {
+  clearTimeout(armed);
+  armed = null;
+  $("reset").textContent = "Reset demo";
+  $("reset").classList.remove("armed");
+}
 $("reset").addEventListener("click", async () => {
-  if (!confirm("Clear every demo session and start fresh?")) return;
+  if (!armed) {
+    $("reset").textContent = "Click again to clear every session";
+    $("reset").classList.add("armed");
+    armed = setTimeout(disarm, 4000);
+    return;
+  }
+  disarm();
   try {
     await api("/presenter/api/reset", "POST");
     picked = null;
     tick();
   } catch (e) {
-    $("err").textContent = e.message;
+    if (e instanceof KeyError) showKeyProblem(true);
+    else $("err").textContent = e.message;
   }
 });
+
+// The key is read once at load: pasting a fixed link into the same tab only changes the hash.
+window.addEventListener("hashchange", () => location.reload());
 
 tick();
 setInterval(tick, 1000);

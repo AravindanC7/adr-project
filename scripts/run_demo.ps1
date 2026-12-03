@@ -36,6 +36,7 @@ $env:ADR_DEMO_KEY = $key
 $env:ADR_DEMO_DATA_DIR = "demo_data"
 $env:ADR_MAP = $Map
 $env:ADR_PICK = "router"
+$env:ADR_DEMO_PORT = "$Port"
 if ($Items) { $env:ADR_ITEMS = $Items }
 Write-Host "Respondent page:  http://127.0.0.1:$Port/"
 Write-Host "Presenter panel:  http://127.0.0.1:$Port/presenter.html#key=$key"

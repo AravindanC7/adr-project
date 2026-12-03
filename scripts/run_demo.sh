@@ -29,7 +29,7 @@ KEY="${ADR_DEMO_KEY:-$(python -c 'import secrets; print(secrets.token_urlsafe(9)
 printf '%s' "$KEY" > "$KEYFILE"
 
 unset ADR_PILOT ADR_DATA_DIR ADR_DEBUG_STATE ADR_STUB_MECHANISMS
-export ADR_DEMO=1 ADR_DEMO_KEY="$KEY" ADR_DEMO_DATA_DIR=demo_data ADR_MAP ADR_PICK=router
+export ADR_DEMO=1 ADR_DEMO_KEY="$KEY" ADR_DEMO_DATA_DIR=demo_data ADR_MAP ADR_PICK=router ADR_DEMO_PORT="$PORT"
 echo "Respondent page:  http://127.0.0.1:$PORT/"
 echo "Presenter panel:  http://127.0.0.1:$PORT/presenter.html#key=$KEY"
 echo "Map: $ADR_MAP"

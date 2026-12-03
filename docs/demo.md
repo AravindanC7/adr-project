@@ -7,8 +7,16 @@ Two windows side by side:
 * **Respondent page** (`http://127.0.0.1:8000/`): the normal page, unchanged. Nothing secret
   reaches it.
 * **Presenter panel** (`/presenter.html#key=...`, only in demo mode): for each session, the running score against
-  the pause and clear lines, the check the router picked for each question, the evidence each
-  answer added, and the decision (collecting evidence, escalated, paused for review, cleared).
+  the pause, escalate and clear lines, the check the router picked for each question, the
+  evidence each answer added, and the decision (collecting evidence, escalated, paused for
+  review, cleared). Every change of decision is listed, e.g. "History: cleared at Q4 →
+  reopened (active) at Q5", and a finished session shows its final state: paused, finished
+  and cleared, or finished with no decision (score still between the lines).
+
+The lines on the panel are the plain Wald lines from the router's default alpha and beta:
+**pause at 4.554, clear at -2.986** (escalate at 2.277, half the pause line). They are not the
+calibrated thresholds in the report (A_0.05, A_0.01, docs/notes/rq2_calibration.md). With the
+synthetic map, all the numbers show how the router works, not how well.
 
 ## Start
 
@@ -22,7 +30,8 @@ Set-ExecutionPolicy -Scope Process Bypass
 macOS / Linux / Git Bash: `scripts/run_demo.sh`
 
 The script prints both addresses. Open the presenter link exactly as printed: the part after `#`
-is the presenter key. Without it the panel shows nothing.
+is the presenter key, and it changes every time the server starts. With a missing or wrong key
+the panel says "Presenter key missing or wrong" in large letters; copy the link again.
 
 By default the demo uses the stub questions and the synthetic demo map (invented numbers, built
 automatically if missing). To use a different map or question bank:
@@ -30,9 +39,13 @@ automatically if missing). To use a different map or question bank:
 
 ## Reset
 
-Press **Reset demo** on the panel, or run `.\scripts\run_demo.ps1 -Reset`
-(`scripts/run_demo.sh reset`). Every demo session is forgotten and its file deleted. Restarting
-the server also clears the panel.
+Press **Reset demo** on the panel and then press it again within 4 seconds (the button asks
+"Click again to clear every session"; there is no pop-up), or run
+`.\scripts\run_demo.ps1 -Reset` (`scripts/run_demo.sh reset`). Every demo session is forgotten
+and its file deleted. Restarting the server also clears the panel.
+
+**Then reload the respondent page (F5).** A page left open across a reset says "This demo
+session was reset. Reload the page (F5) to start again." when Next is pressed.
 
 ## Where data goes
 
@@ -42,12 +55,25 @@ and never uses the pilot's data folder setting. Reset only deletes session files
 
 ## Running order on the day
 
-1. Start the demo, open both windows, press Reset.
-2. **Honest session:** type answers on the respondent page. The score should drift down and the
-   session should clear or finish without a pause.
-3. **AI session:** play the recorded agent session (default, no API calls), or drive the browser
-   agent live if time allows. The score should climb and the session should pause for review.
-4. Reset between rehearsals.
+Use the **Stub survey** for both sessions, not the Stub quiz. On the quiz only decoys are
+picked, and decoys alone can't reach the pause line, so an AI-like session done by hand does
+not pause there.
+
+1. Start the demo, open both windows, press Reset, then reload the respondent page (F5).
+2. **Honest session:** pick the Stub survey and type answers at your normal speed. The score
+   should drift down and the session should clear. A very fast answer after clearing can lift
+   the score back above the clear line; the panel then shows "reopened" in the history.
+3. **AI-like session, by hand:** reload the respondent page and pick the Stub survey again. On
+   Q1, drag to select the question from its first word to the right edge of the card, ending
+   just above the answer box, so the hidden line is copied too. Press **Ctrl+C**, click the
+   answer box, press **Ctrl+V**, and press Next. The hidden-code check should say "included the
+   hidden code", typing behaviour "pasted", and the session should pause after one question.
+   (Later: play the recorded agent session instead, see "Still open".)
+4. Reset between rehearsals, and reload the respondent page after each reset.
+
+**Don't click the panel while a question is open on the respondent page.** The page counts time
+away from the question: more than 2 seconds away counts as focus loss ("left the page"), which
+is evidence toward AI. The panel updates by itself every second.
 
 ## Backup
 
@@ -62,3 +88,11 @@ Record one full run (both windows) before the day. If anything fails, play the r
 * **Recorded AI session (Arav).** Needs a way to replay a recorded agent session against the
   demo server. Not built yet.
 * **Backup recording.** Not made yet.
+* **Same canary code in every session (question for Arav).** The server builds every variant
+  once at startup with seed 0 (`build_variants`), and the canary code comes from the item id and
+  that seed, so every session sees the same "harbor-..." code; each session's own seed is not
+  used for it. Giving each demo session its own code would mean building variants per session
+  and scoring against them, which changes shared variant and server code that the pilot also
+  runs, so it is left as is. For the demo it doesn't matter (nobody compares sessions). Is it
+  intended for the pilot and the final evaluation too, or could a code shared between people
+  ever matter?

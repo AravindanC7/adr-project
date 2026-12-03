@@ -7,7 +7,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
 from scripts.make_demo_map import demo_map
-from server.app import check_demo_dir, create_app
+from server.app import DEMO_GONE, _demo_port, check_demo_dir, create_app
 
 KEY = "test-key"
 H = {"X-Presenter-Key": KEY}
@@ -21,7 +21,7 @@ def map_file(tmp_path):
 @pytest.fixture
 def clean_env(monkeypatch):
     for var in ("ADR_DEMO", "ADR_DEMO_KEY", "ADR_DEMO_DATA_DIR", "ADR_DATA_DIR", "ADR_PILOT",
-                "ADR_DEBUG_STATE", "ADR_MAP"):
+                "ADR_DEBUG_STATE", "ADR_MAP", "ADR_DEMO_PORT"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -191,3 +191,93 @@ def test_demo_from_environment(clean_env, monkeypatch, tmp_path, map_file):
     c = TestClient(create_app(mechanisms=None))
     c.post("/session/start", json={"assessment_id": "stub-quiz"})
     assert len(c.get("/presenter/api/sessions", headers=H).json()["sessions"]) == 1
+
+
+# ------------------------------------------------ dry-run fixes (decision history, final state)
+FAST = {"time_on_item_ms": 1, "keystroke_count": 20}      # behaviour: too_fast
+NORMAL = {"time_on_item_ms": 9000, "keystroke_count": 20}  # behaviour: normal
+
+
+def answer(c, step, tel, text="I think so."):
+    item = step["item"]
+    kind = item["item_type"]
+    ans = (0 if kind in ("mcq", "likert") else list(range(len(item["options"])))
+           if kind == "ranking" else 3 if kind == "numeric" else text)
+    return c.post(f"/session/{step['session_id']}/respond",
+                  json={"token": item["token"], "answer": ans, "telemetry": tel})
+
+
+def test_cleared_then_reopened_shows_in_the_history(clean_env, tmp_path, map_file):
+    """Dry run, screenshot 14: under clear_policy "reopen" a too-fast last answer lifts a
+    cleared session back above the clear line. The panel must show that, not just "active"."""
+    c = demo_client(tmp_path, map_file)
+    step = c.post("/session/start", json={"assessment_id": "stub-survey"}).json()
+    sid = step["session_id"]
+    for tel in (FAST, NORMAL, NORMAL, NORMAL, FAST):
+        step = answer(c, step, tel).json()
+    assert step["finished"]
+    d = c.get(f"/presenter/api/session/{sid}", headers=H).json()
+    assert d["status"] == "active"  # the router's policy is unchanged
+    assert [(t["from"], t["to"]) for t in d["timeline"]] == [("active", "cleared"),
+                                                             ("cleared", "active")]
+    cleared_q, reopened_q = (t["question"] for t in d["timeline"])
+    assert cleared_q < reopened_q == 5
+    assert d["steps"][-1]["status"] == "active"
+    assert any(s["status"] == "cleared" for s in d["steps"])
+    # Finished between the lines: a final state, not "collecting evidence".
+    assert d["finished"] and d["final"] == "undecided"
+    listed = c.get("/presenter/api/sessions", headers=H).json()["sessions"][0]
+    assert listed["final"] == "undecided"
+
+
+def test_paused_session_has_final_review_and_history(clean_env, tmp_path, map_file):
+    c = demo_client(tmp_path, map_file)
+    step = c.post("/session/start", json={"assessment_id": "stub-survey"}).json()
+    sid = step["session_id"]
+    d = c.get(f"/presenter/api/session/{sid}", headers=H).json()
+    assert d["final"] is None and d["timeline"] == []
+    pasted = {"time_on_item_ms": 9000, "keystroke_count": 0, "paste_events": 1,
+              "pasted_chars": 200}
+    while not step["finished"]:  # copy the whole question, hidden line too, as an AI user does
+        aux = step["item"]["aux"]
+        text = step["item"]["stem"] + " " + (aux["text"] if aux else "") + " Done, pasted."
+        step = answer(c, step, pasted, text=text).json()
+    d = c.get(f"/presenter/api/session/{sid}", headers=H).json()
+    assert d["status"] == "review" and d["final"] == "review"
+    assert d["timeline"][-1]["to"] == "review"
+    assert d["steps"][-1]["status"] == "review"
+
+
+def test_open_page_after_reset_gets_a_friendly_message(clean_env, tmp_path, map_file):
+    c = demo_client(tmp_path, map_file)
+    step = c.post("/session/start", json={"assessment_id": "stub-survey"}).json()
+    c.post("/presenter/api/reset", headers=H)
+    r = answer(c, step, NORMAL)
+    assert r.status_code == 404
+    assert r.json()["detail"] == DEMO_GONE
+    assert "reload" in DEMO_GONE.lower()
+
+
+def test_outside_demo_unknown_session_is_unchanged(clean_env):
+    c = TestClient(create_app(mechanisms=None))
+    r = c.post("/session/" + "0" * 32 + "/respond",
+               json={"token": "x", "answer": "a", "telemetry": NORMAL})
+    assert r.status_code == 404 and r.json()["detail"] == "unknown session"
+
+
+def test_escalate_line_is_sent_between_clear_and_pause(clean_env, tmp_path, map_file):
+    c = demo_client(tmp_path, map_file)
+    t = c.get("/presenter/api/sessions", headers=H).json()["thresholds"]
+    assert t["clear"] < 0 < t["escalate"] < t["review"]
+
+
+def test_demo_port_for_the_startup_line(clean_env, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["uvicorn", "server.app:app", "--port", "8123"])
+    assert _demo_port() == 8123
+    monkeypatch.setattr("sys.argv", ["uvicorn", "server.app:app", "--port=8124"])
+    assert _demo_port() == 8124
+    monkeypatch.setenv("ADR_DEMO_PORT", "8125")
+    assert _demo_port() == 8125
+    monkeypatch.delenv("ADR_DEMO_PORT")
+    monkeypatch.setattr("sys.argv", ["uvicorn", "server.app:app"])
+    assert _demo_port() == 8000

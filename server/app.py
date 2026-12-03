@@ -62,7 +62,8 @@ Settings (environment variables):
                           pause or clear decision as it happens, and a reset button clears every
                           demo session. The presenter API (/presenter/*)
                           needs the presenter key, printed on the console at startup (or set with
-                          ADR_DEMO_KEY). Sessions are saved only to the demo folder
+                          ADR_DEMO_KEY; ADR_DEMO_PORT only sets the port in that line).
+                          Sessions are saved only to the demo folder
                           (ADR_DEMO_DATA_DIR, default demo_data/), never ADR_DATA_DIR, and the
                           server refuses a folder inside pilot_data/ or dry_run_data/. Refused
                           with ADR_PILOT=1. The respondent page is the same as ever.
@@ -83,6 +84,7 @@ import math
 import os
 import random
 import secrets
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -137,6 +139,8 @@ EMPTY_MAP = FailureMap(version="empty", cells=[])
 # (AGENTS.md section 8): the live server must never score anyone with one.
 HELDOUT_MARKERS = ("heldout", "held-out", "held_out", "final")
 Hide = Literal["clip", "clear", "clip_aria"]
+# Demo mode only: what an open respondent page shows when its session was reset away.
+DEMO_GONE = "This demo session was reset. Reload the page (F5) to start again."
 
 
 # ---------------------------------------------------------------- request / response bodies
@@ -488,7 +492,9 @@ def create_app(
     def get_session(session_id: str) -> _Session:
         s = sessions.get(session_id)
         if s is None:
-            raise HTTPException(404, "unknown session")
+            # Demo only: a respondent page left open across a reset (or a restart) gets a
+            # plain instruction instead of "unknown session". The page shows this text as is.
+            raise HTTPException(404, DEMO_GONE if demo else "unknown session")
         return s
 
     @app.get("/assessments")
@@ -666,6 +672,20 @@ def create_app(
 
 
 # ---------------------------------------------------------------- demo presenter panel
+def _demo_port() -> int:
+    """The port for the startup log line: ADR_DEMO_PORT (set by scripts/run_demo.*), else
+    uvicorn's --port argument, else uvicorn's default 8000."""
+    if os.environ.get("ADR_DEMO_PORT", "").isdigit():
+        return int(os.environ["ADR_DEMO_PORT"])
+    args = sys.argv[1:]
+    for i, arg in enumerate(args):
+        if arg == "--port" and i + 1 < len(args) and args[i + 1].isdigit():
+            return int(args[i + 1])
+        if arg.startswith("--port=") and arg[7:].isdigit():
+            return int(arg[7:])
+    return 8000
+
+
 def _add_presenter(
     app: FastAPI,
     sessions: dict[str, _Session],
@@ -677,7 +697,8 @@ def _add_presenter(
 ) -> None:
     """The presenter panel's API (ADR_DEMO=1 only). Everything here is what the respondent page
     must never see, so every call needs the presenter key in the X-Presenter-Key header."""
-    log.info("ADR_DEMO: presenter panel at http://127.0.0.1:8000/presenter.html#key=%s", key)
+    log.info("ADR_DEMO: presenter panel at http://127.0.0.1:%d/presenter.html#key=%s",
+             _demo_port(), key)
 
     # The panel's own files live outside frontend/, so a pilot or harness server never serves
     # them (they name the checks). They hold no data: everything comes from the keyed API.
@@ -693,6 +714,13 @@ def _add_presenter(
         if not given or not secrets.compare_digest(given, key):
             raise HTTPException(403, "presenter key missing or wrong")
 
+    def final_state(s: _Session) -> str | None:
+        """None while questions remain. Once over: "review" (paused), "cleared", or
+        "undecided" (every question answered, score still between the clear and pause lines)."""
+        if s.current is not None:
+            return None
+        return s.state.status if s.state.status in ("review", "cleared") else "undecided"
+
     def summary(s: _Session) -> dict[str, Any]:
         return {
             "session_id": s.state.session_id,
@@ -702,6 +730,7 @@ def _add_presenter(
             "answered": len(s.responses),
             "total": s.total or len(s.assessment.item_ids),
             "finished": s.current is None,
+            "final": final_state(s),
         }
 
     @app.get("/presenter/api/sessions")
@@ -723,12 +752,26 @@ def _add_presenter(
         s = sessions.get(session_id)
         if s is None:
             raise HTTPException(404, "unknown session")
-        steps, score, question = [], router.cfg.prior_log_odds, 0
+        steps, timeline = [], []
+        score, question = router.cfg.prior_log_odds, 0
+        # Replay the decision after each step, so a session that was cleared and later
+        # reopened (clear_policy "reopen") shows that, not only where it ended up. Read-only:
+        # the router's own status rule on a copy of the state, the session is not touched.
+        replay = s.state.model_copy(update={"score": score, "status": "active", "contrib": {}})
         for variant_id, outcome, delta in s.state.history:
             item_id, mech, _ = parse_variant_id(variant_id)
             if mech != BEHAVIOUR.name:  # behaviour is scored on the same question as the last
                 question += 1
             score += delta
+            before = replay.status
+            contrib = dict(replay.contrib)
+            if mech is not None:
+                key = router.cap_key(mech)
+                contrib[key] = contrib.get(key, 0.0) + delta
+            replay = replay.model_copy(update={"score": score, "contrib": contrib})
+            replay.status = router._status(replay)
+            if replay.status != before:
+                timeline.append({"question": question, "from": before, "to": replay.status})
             item = items[item_id]
             steps.append({
                 "question": question,
@@ -738,13 +781,16 @@ def _add_presenter(
                 "outcome": outcome,
                 "delta": round(delta, 3),
                 "score": round(score, 3),
+                "status": replay.status,
             })
+        if replay.status != s.state.status:  # never expected; trust the live state
+            timeline.append({"question": question, "from": replay.status, "to": s.state.status})
         now = None
         if s.current is not None:
             now = {"check": s.current.mechanism or "plain",
                    "item_type": items[s.current.item_id].item_type,
                    "stem": items[s.current.item_id].stem[:90]}
-        return {**summary(s), "steps": steps, "showing_now": now,
+        return {**summary(s), "steps": steps, "timeline": timeline, "showing_now": now,
                 "candidates": router.explain(s.state, top=3) if s.current is not None else []}
 
     @app.post("/presenter/api/reset")
