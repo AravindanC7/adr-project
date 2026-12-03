@@ -356,14 +356,18 @@ class _Session:
 
 def check_demo_dir(path: str | Path) -> Path:
     """The demo's data folder, or ValueError if it could hold real people's answers: inside
-    pilot_data/ or dry_run_data/, or the same folder as ADR_DATA_DIR."""
+    pilot_data/ or dry_run_data/, or overlapping ADR_DATA_DIR in either direction (the same
+    folder, inside it, or a folder that contains it)."""
     folder = Path(path).resolve()
     if any(part in PROTECTED_DIRS for part in folder.parts):
         raise ValueError(f"demo folder {folder} is inside {'/'.join(PROTECTED_DIRS)}; the demo "
                          "must never touch real answers. Use demo_data/ (the default).")
     real = os.environ.get("ADR_DATA_DIR")
-    if real and Path(real).resolve() == folder:
-        raise ValueError(f"demo folder {folder} is ADR_DATA_DIR; give the demo its own folder")
+    if real:
+        real_dir = Path(real).resolve()
+        if folder.is_relative_to(real_dir) or real_dir.is_relative_to(folder):
+            raise ValueError(f"demo folder {folder} overlaps ADR_DATA_DIR {real_dir}; give the "
+                             "demo its own folder, outside it and not around it")
     return folder
 
 
@@ -747,15 +751,25 @@ def _add_presenter(
     def presenter_reset(x_presenter_key: str | None = Header(None)) -> dict[str, int]:
         """Forget every demo session, in memory and in the demo folder, and start fresh."""
         check_key(x_presenter_key)
+        folder = None
+        if store is not None:
+            try:  # ADR_DATA_DIR may have changed since start-up: check the folder again
+                folder = check_demo_dir(store.dir)
+            except ValueError as e:
+                raise HTTPException(409, str(e)) from e
         removed = len(sessions)
         sessions.clear()
         files = 0
-        if store is not None:
-            for p in store.dir.glob("*.jsonl"):
+        if store is not None and folder is not None:
+            for p in folder.glob("*.jsonl"):
                 try:
-                    files += store.delete(p.stem)
+                    target = store.path(p.stem)
                 except ValueError:  # not a session file: leave it alone
                     continue
+                # Only a plain file directly in the checked demo folder, never a link out of it.
+                if target.is_symlink() or target.resolve().parent != folder:
+                    continue
+                files += store.delete(p.stem)
         log.info("ADR_DEMO: reset, %d sessions and %d files removed", removed, files)
         return {"sessions_removed": removed, "files_removed": files}
 

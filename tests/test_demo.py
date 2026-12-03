@@ -126,6 +126,57 @@ def test_demo_folder_equal_to_adr_data_dir_is_refused(clean_env, monkeypatch, tm
         check_demo_dir(tmp_path / "x")
 
 
+def test_demo_folder_inside_adr_data_dir_is_refused(clean_env, monkeypatch, tmp_path, map_file):
+    real = tmp_path / "real"
+    monkeypatch.setenv("ADR_DATA_DIR", str(real))
+    with pytest.raises(ValueError, match="overlaps ADR_DATA_DIR"):
+        check_demo_dir(real / "demo")
+    with pytest.raises(ValueError, match="overlaps ADR_DATA_DIR"):
+        create_app(mechanisms=None, demo=True, demo_key=KEY, data_dir=real / "demo",
+                   map_path=map_file)
+
+
+def test_demo_folder_around_adr_data_dir_is_refused(clean_env, monkeypatch, tmp_path, map_file):
+    monkeypatch.setenv("ADR_DATA_DIR", str(tmp_path / "demo_data" / "real"))
+    with pytest.raises(ValueError, match="overlaps ADR_DATA_DIR"):
+        check_demo_dir(tmp_path / "demo_data")
+    with pytest.raises(ValueError, match="overlaps ADR_DATA_DIR"):
+        create_app(mechanisms=None, demo=True, demo_key=KEY, data_dir=tmp_path / "demo_data",
+                   map_path=map_file)
+
+
+def test_a_separate_folder_next_to_adr_data_dir_is_fine(clean_env, monkeypatch, tmp_path):
+    monkeypatch.setenv("ADR_DATA_DIR", str(tmp_path / "real"))
+    assert check_demo_dir(tmp_path / "real_demo") == (tmp_path / "real_demo").resolve()
+
+
+SID = "0" * 32  # looks like a session id, so only the folder keeps it safe
+
+
+def test_reset_never_deletes_outside_demo_data(clean_env, tmp_path, map_file):
+    c = demo_client(tmp_path, map_file)
+    demo = tmp_path / "demo_data"
+    outside = [tmp_path / f"{SID}.jsonl", tmp_path / "real" / f"{SID}.jsonl",
+               demo / "sub" / f"{SID}.jsonl"]  # a subfolder is not the demo folder either
+    for f in outside:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("keep me")
+    c.post("/session/start", json={"assessment_id": "stub-quiz"})
+    r = c.post("/presenter/api/reset", headers=H).json()
+    assert r["files_removed"] == 1
+    assert not list(demo.glob("*.jsonl"))
+    assert all(f.read_text() == "keep me" for f in outside)
+
+
+def test_reset_refuses_if_adr_data_dir_now_overlaps(clean_env, monkeypatch, tmp_path, map_file):
+    c = demo_client(tmp_path, map_file)
+    c.post("/session/start", json={"assessment_id": "stub-quiz"})
+    monkeypatch.setenv("ADR_DATA_DIR", str(tmp_path / "demo_data"))  # set after start-up
+    assert c.post("/presenter/api/reset", headers=H).status_code == 409
+    assert len(list((tmp_path / "demo_data").glob("*.jsonl"))) == 1  # nothing deleted
+    assert len(c.get("/presenter/api/sessions", headers=H).json()["sessions"]) == 1
+
+
 def test_demo_with_pilot_is_refused(clean_env, tmp_path):
     with pytest.raises(ValueError, match="ADR_DEMO=1 with ADR_PILOT=1"):
         create_app(mechanisms=None, demo=True, pilot=True, data_dir=tmp_path / "d")
