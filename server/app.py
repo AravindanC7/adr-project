@@ -360,12 +360,16 @@ class _Session:
 
 def check_demo_dir(path: str | Path) -> Path:
     """The demo's data folder, or ValueError if it could hold real people's answers: inside
-    pilot_data/ or dry_run_data/, or overlapping ADR_DATA_DIR in either direction (the same
-    folder, inside it, or a folder that contains it)."""
+    pilot_data/ or dry_run_data/ or containing the repo's own copies of them, or overlapping
+    ADR_DATA_DIR in either direction (the same folder, inside it, or a folder that contains it)."""
     folder = Path(path).resolve()
     if any(part in PROTECTED_DIRS for part in folder.parts):
         raise ValueError(f"demo folder {folder} is inside {'/'.join(PROTECTED_DIRS)}; the demo "
                          "must never touch real answers. Use demo_data/ (the default).")
+    for name in PROTECTED_DIRS:
+        if (ROOT / name).resolve().is_relative_to(folder):
+            raise ValueError(f"demo folder {folder} contains {name}/; the demo must never touch "
+                             "real answers. Use demo_data/ (the default).")
     real = os.environ.get("ADR_DATA_DIR")
     if real:
         real_dir = Path(real).resolve()
@@ -427,6 +431,9 @@ def create_app(
     if pilot and demo:
         raise ValueError("ADR_DEMO=1 with ADR_PILOT=1: the demo panel shows every session's "
                          "score, so it must never run next to the pilot")
+    if demo and os.environ.get("ADR_DEBUG_STATE") == "1":
+        raise ValueError("ADR_DEMO=1 with ADR_DEBUG_STATE=1 would open GET /session/{id} on the "
+                         "respondent side; unset ADR_DEBUG_STATE (scripts/run_demo.* do)")
     if pilot and data_dir is None:
         raise ValueError("ADR_PILOT=1 needs ADR_DATA_DIR, or the pilot's answers are lost")
     store = SessionStore(data_dir) if data_dir else None

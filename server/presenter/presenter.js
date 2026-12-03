@@ -159,6 +159,7 @@ async function tick() {
     const all = await api("/presenter/api/sessions");
     showKeyProblem(false);
     thresholds = all.thresholds;
+    $("synthetic").hidden = !/synthetic/i.test(String(all.map.version));
     $("map").textContent = `map ${all.map.version} · pause at ${thresholds.review} · escalate at ${thresholds.escalate} · clear at ${thresholds.clear}`;
     if (picked && !all.sessions.some((s) => s.session_id === picked)) picked = null;
     const shown = picked || (all.sessions[0] && all.sessions[0].session_id);

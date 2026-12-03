@@ -182,6 +182,33 @@ def test_demo_with_pilot_is_refused(clean_env, tmp_path):
         create_app(mechanisms=None, demo=True, pilot=True, data_dir=tmp_path / "d")
 
 
+def test_demo_with_debug_state_is_refused(clean_env, monkeypatch, tmp_path, map_file):
+    # A leftover ADR_DEBUG_STATE=1 would open GET /session/{id} on the respondent side.
+    monkeypatch.setenv("ADR_DEBUG_STATE", "1")
+    with pytest.raises(ValueError, match="ADR_DEBUG_STATE"):
+        create_app(mechanisms=None, demo=True, demo_key=KEY, data_dir=tmp_path / "d",
+                   map_path=map_file)
+
+
+@pytest.mark.parametrize("name", ["pilot_data", "dry_run_data"])
+def test_demo_folder_around_protected_folders_is_refused(clean_env, monkeypatch, name):
+    # The other direction: a folder that contains the repo's pilot_data/ or dry_run_data/,
+    # such as the repo root or its parent.
+    import server.app as app_mod
+
+    monkeypatch.setattr(app_mod, "PROTECTED_DIRS", (name,))
+    for around in (app_mod.ROOT, app_mod.ROOT.parent):
+        with pytest.raises(ValueError, match=f"contains {name}/"):
+            check_demo_dir(around)
+
+
+def test_panel_labels_a_synthetic_map(clean_env, tmp_path, map_file):
+    c = demo_client(tmp_path, map_file)
+    assert "SYNTHETIC map: invented numbers" in c.get("/presenter.html").text
+    assert 'id="synthetic"' in c.get("/presenter.html").text
+    assert "/synthetic/i" in c.get("/presenter.js").text
+
+
 def test_demo_from_environment(clean_env, monkeypatch, tmp_path, map_file):
     monkeypatch.setenv("ADR_DEMO", "1")
     monkeypatch.setenv("ADR_DEMO_KEY", KEY)

@@ -22,6 +22,7 @@
     .active { background: #e0e3ea; } .escalated { background: #ffe2a8; }
     .review { background: #b3261e; color: #fff; } .cleared { background: #1e7b45; color: #fff; }
     .finished { background: #1d2330; color: #fff; }
+    .synthetic { background: #ffd84d; color: #1d2330; font-size: .9rem; }
     button.danger.armed { background: #fff; color: #b3261e; font-weight: 700; }
     #history { margin: -.3rem 0 .4rem; font-weight: 600; color: #8a5a00; }
     #keyerr { margin: 2rem auto; max-width: 40rem; padding: 1.2rem 1.4rem; border: 2px solid #b3261e;
@@ -45,6 +46,7 @@
   <header>
     <h1>Adaptive Defense Router: presenter panel</h1>
     <span class="meta" id="map"></span>
+    <span class="badge synthetic" id="synthetic" hidden>SYNTHETIC map: invented numbers</span>
     <button id="reset" class="danger" type="button">Reset demo</button>
   </header>
   <section id="keyerr" hidden>
