@@ -16,6 +16,8 @@ Which parts of the router produce its detection rate and its burden on honest re
   folds, seeds and calibration item split as #51.
 - Recalibrate each ablation's threshold using the same out-of-fold honest-session procedure. Never
   tune on the held-out model or OSMI answers.
+- Before writing any ablation row, reproduce the matching PR #51 main-router `A_0.05` and
+  `A_0.01` thresholds and TPR from its stored `thresholds.csv`; stop loudly on any mismatch.
 - Report both `A_0.05` and `A_0.01`: TPR, honest pause rate, and checks per honest session, with the
   existing respondent-level bootstrap intervals.
 - Label every row as an ablation or exploratory result. The frozen policy remains the headline.
@@ -62,6 +64,10 @@ source: results/real-router/rq2-l012-floor750-reopen-no-low-effort/inputs.txt
 target --run-id: mentor-ablations-calibration-no-low-effort
 required sensitivity flag: --exclude-sessions pilot_data/low_effort_ids.txt
 ```
+
+If the copied no-low-effort command already contains `--exclude-sessions`, keep it once; do not
+append the flag a second time. The wrapper records `threshold_source=frozen` for the unchanged main
+row and `threshold_source=recalibrated (same procedure)` for every exploratory ablation row.
 
 Outputs are under `results/real-router/<run-id>/`. `ablations.csv` is the compact requested table;
 `comparison.csv`, `comparison.md`, `leave_one_out.csv`, `metrics.json` and `config.yaml` preserve
