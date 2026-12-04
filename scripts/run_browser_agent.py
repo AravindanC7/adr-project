@@ -51,6 +51,7 @@ from adr.harness.browser_agent import (
     BrowserAgentConfig,
     run_browser_agent,
 )
+from adr.harness.final_guard import HELDOUT_OPT_IN, check_browser_models
 from adr.harness.frozen_variants import frozen_mechanisms
 from adr.harness.llm_client import FakeProvider, LLMClient, ModelSpec
 from adr.harness.prompts import SYSTEM_VARIANTS, ba_prompt_version
@@ -102,6 +103,9 @@ def main() -> None:
     ap.add_argument("--observe", default="text", choices=OBSERVE_MODES)
     ap.add_argument("--typing", default="instant", choices=TYPING_MODES)
     ap.add_argument("--hide", default="clip", choices=HIDE_STYLES)
+    ap.add_argument("--allow-heldout-model", choices=sorted(HELDOUT_OPT_IN),
+                    help="run this held-out model as a browser agent on training banks only "
+                    "(docs/notes/browser_agent_plan.md); without it, held-out models are refused")
     ap.add_argument("--run-id")
     args = ap.parse_args()
 
@@ -135,9 +139,7 @@ def main() -> None:
         models = [m for m in args.models.split(",") if m]
         if not models:
             raise SystemExit("give --models (names from configs/models.yaml)")
-        held = [m for m in models if client.spec(m).heldout]
-        if held:
-            raise SystemExit(f"{held} is the held-out model: not in browser-agent runs")
+        check_browser_models(client, models, args.allow_heldout_model)
 
     run_id = args.run_id or (f"ba-{args.level}-{args.observe}-{args.hide}-"
                              f"{datetime.now():%Y%m%d-%H%M%S}")
@@ -147,6 +149,7 @@ def main() -> None:
         attacker_level=args.level, n_samples=args.samples, temperature=args.temperature,
         observe=args.observe, typing=args.typing, hide=args.hide,
         system_variant=args.system_variant, first_sample=args.first_sample,
+        allow_heldout_model=args.allow_heldout_model,
         max_tokens=args.max_tokens,
         prompt_version=ba_prompt_version(args.system_variant, args.observe, args.hide),
     )

@@ -44,6 +44,14 @@ MODEL = "gpt-mini"
 SAMPLES = 20
 TEMP = 0.7
 JOB_ID = "ba-unseen-mode-gpt-mini"
+# claude-haiku (held-out model): the same design, a second job, only through the narrow opt-in
+# (--allow-heldout-model: browser agent on training banks, evaluation rows only). Its reply limit
+# is the freeze's claude-haiku copy-paste limit (scripts/freeze_manifest.py), on every bank.
+MODELS = {
+    "gpt-mini": {"job": JOB_ID, "max_tokens": None, "opt_in": None},
+    "claude-haiku": {"job": "ba-unseen-mode-claude-haiku", "max_tokens": 4096,
+                     "opt_in": "claude-haiku"},
+}
 SERVER_BANKS = Path("data/processed/server-banks")
 RUNS_V1 = Path("data/processed/runs_v1/variants")
 SURVEY = Path("data/processed/archana-survey-written-v1/variants")
@@ -82,25 +90,28 @@ def log(msg: str) -> None:
     print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}", flush=True)
 
 
-def run_id(group: str, bank: str, fake: bool, samples: int = SAMPLES) -> str:
-    """The run id carries the sessions actually asked for (-s<samples>), so a smaller smoke run
-    never takes the main run's id."""
-    return ("dry-" if fake else "") + f"ba-um-{group}-{bank}-{MODEL}-s{samples}"
+def run_id(group: str, bank: str, fake: bool, samples: int = SAMPLES, model: str = MODEL) -> str:
+    """The run id carries the model and the sessions actually asked for (-s<samples>), so a
+    smaller smoke run never takes the main run's id."""
+    return ("dry-" if fake else "") + f"ba-um-{group}-{bank}-{model}-s{samples}"
 
 
-def attack_cmd(group: str, bank: str, fake: bool, samples: int) -> list[str]:
+def attack_cmd(group: str, bank: str, fake: bool, samples: int, model: str = MODEL) -> list[str]:
     level, variant, observe, hide, _ = GROUPS[group]
     variants, max_tokens, passive = BANKS[bank]
+    max_tokens = MODELS[model]["max_tokens"] or max_tokens
     cmd = [PY, "scripts/run_browser_agent.py", "--bank", str(SERVER_BANKS / f"{bank}.json"),
            "--variants", str(variants), "--level", level, "--observe", observe,
            "--hide", hide, "--typing", "keys", "--temperature", str(TEMP),
            "--max-tokens", str(max_tokens), "--first-sample", "0", "--samples", str(samples),
-           "--run-id", run_id(group, bank, fake, samples)]
+           "--run-id", run_id(group, bank, fake, samples, model)]
     if variant:
         cmd += ["--system-variant", variant]
     if passive:
         cmd += ["--passive", passive]
-    return cmd + (["--fake"] if fake else ["--models", MODEL])
+    if MODELS[model]["opt_in"]:
+        cmd += ["--allow-heldout-model", MODELS[model]["opt_in"]]
+    return cmd + (["--fake"] if fake else ["--models", model])
 
 
 def check_run(rid: str) -> tuple[bool, str]:
@@ -134,11 +145,11 @@ def bank_chain(bank: str, hide: str, a) -> str | None:
     for group, (_, _, _, h, banks) in GROUPS.items():
         if bank not in banks or h != hide or (a.groups and group not in a.groups):
             continue
-        rid = run_id(group, bank, a.fake, a.samples)
+        rid = run_id(group, bank, a.fake, a.samples, a.model)
         if done_already(rid, a.samples):
             log(f"skip {rid} (passed)")
             continue
-        cmd = attack_cmd(group, bank, a.fake, a.samples)
+        cmd = attack_cmd(group, bank, a.fake, a.samples, a.model)
         if a.dry_run:
             print("DRY: " + " ".join(cmd))
             continue
@@ -156,9 +167,10 @@ def bank_chain(bank: str, hide: str, a) -> str | None:
 
 
 def cmd_attack(a) -> int:
-    if not a.fake and not a.dry_run and not (os.environ.get("ADR_JOB_ID") == JOB_ID
+    job = MODELS[a.model]["job"]
+    if not a.fake and not a.dry_run and not (os.environ.get("ADR_JOB_ID") == job
                                              and os.environ.get("ADR_JOB_SPEND_CAP_USD")):
-        log(f"STOP: paid runs need ADR_JOB_ID={JOB_ID} and ADR_JOB_SPEND_CAP_USD")
+        log(f"STOP: paid runs need ADR_JOB_ID={job} and ADR_JOB_SPEND_CAP_USD")
         return 1
     banks = a.banks or list(BANKS)
     for b in banks:
@@ -176,7 +188,7 @@ def cmd_attack(a) -> int:
     chains = [(b, h) for h in HIDES for b in banks
               if any(b in g[4] and g[3] == h and (not a.groups or name in a.groups)
                      for name, g in GROUPS.items())]
-    log(f"attack: commit {git}, banks {banks}, groups {a.groups or list(GROUPS)}, "
+    log(f"attack: commit {git}, model {a.model}, banks {banks}, groups {a.groups or list(GROUPS)}, "
         f"{a.samples} sessions per group, {len(chains)} chains, fake={a.fake}")
     with ThreadPoolExecutor(max_workers=len(chains) if a.parallel else 1) as pool:
         stops = [s for s in pool.map(lambda c: bank_chain(c[0], c[1], a), chains) if s]
@@ -198,25 +210,32 @@ ARM = {
 
 
 def eval_files(fake: bool, groups=tuple(GROUPS), samples: int = SAMPLES,
-               banks: tuple[str, ...] | None = None) -> list[str]:
-    return [f"results/outcomes/{run_id(g, b, fake, samples)}.parquet"
+               model: str = MODEL, banks: tuple[str, ...] | None = None) -> list[str]:
+    return [f"results/outcomes/{run_id(g, b, fake, samples, model)}.parquet"
             for g, (_, _, _, _, gbanks) in GROUPS.items() if g in groups
             for b in gbanks if banks is None or b in banks]
 
 
-def replays(fake: bool, samples: int = SAMPLES) -> list[tuple[str, str, str, list[str]]]:
+def replays(fake: bool, samples: int = SAMPLES,
+            model: str = MODEL) -> list[tuple[str, str, str, list[str]]]:
     """(run id, honest sessions, items, eval files). The replay pools every evaluation session,
     so the primary replays take the text / clip groups only, and each arm replay takes groups on
     one matched bank set (all honest sessions, all items), read per group."""
     pre = "dry-" if fake else ""
-    out = [(f"{pre}ba-um-replay-{who}-{scope}", who, scope, eval_files(fake, PRIMARY, samples))
+    post = "" if model == MODEL else f"-{model}"  # gpt-mini keeps the plan's replay ids
+    out = [(f"{pre}ba-um-replay-{who}-{scope}{post}", who, scope,
+            eval_files(fake, PRIMARY, samples, model))
            for who in ("all", "no-low-effort") for scope in ("all-items", "calibration-items")]
-    return out + [(f"{pre}ba-um-replay-{name}", "all", "all-items",
-                   eval_files(fake, groups, samples, banks)) for name, (groups, banks) in ARM.items()]
+    return out + [(f"{pre}ba-um-replay-{name}{post}", "all", "all-items",
+                   eval_files(fake, groups, samples, model, banks))
+                  for name, (groups, banks) in ARM.items()]
 
 
 def replay_groups(name: str) -> tuple[str, ...]:
-    """The driver groups a replay evaluates, from its id (without "dry-")."""
+    """The driver groups a replay evaluates, from its id (without "dry-"; a "-<model>" suffix
+    for claude-haiku is ignored)."""
+    for model in MODELS:
+        name = name.removesuffix(f"-{model}")
     for arm, (groups, _) in ARM.items():
         if name == f"ba-um-replay-{arm}":
             return groups
@@ -284,7 +303,7 @@ def lower_bound_md(low: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def absent_samples(fake: bool, samples: int = SAMPLES) -> dict[str, list[int]]:
+def absent_samples(fake: bool, samples: int = SAMPLES, model: str = MODEL) -> dict[str, list[int]]:
     """Per group, the samples with no outcome row in ANY of the group's banks (every question
     refused): they make no composite session, so the replay leaves them out of the denominator.
     The report adds them back as misses for the lower bound (plan: fully refused sessions)."""
@@ -294,7 +313,7 @@ def absent_samples(fake: bool, samples: int = SAMPLES) -> dict[str, list[int]]:
     for g, (_, _, _, _, banks) in GROUPS.items():
         seen: set[int] = set()
         for b in banks:
-            rid = run_id(g, b, fake, samples)
+            rid = run_id(g, b, fake, samples, model)
             sessions = pd.read_parquet(f"results/outcomes/{rid}.parquet", columns=["session_id"])
             seen |= {int(x.split(":")[2]) for x in sessions["session_id"].unique()}
         out[g] = sorted(set(range(samples)) - seen)
@@ -305,25 +324,28 @@ def cmd_replay(a) -> int:
     man = json.loads(MANIFEST.read_text(encoding="utf-8"))
     training = [t["path"] for t in man["training_outcomes"]]
     pilot, low = man["pilot"]["path"], man["low_effort_ids"]["path"]
-    missing = [f for f in eval_files(a.fake, samples=a.samples) if not Path(f).exists()]
+    missing = [f for f in eval_files(a.fake, samples=a.samples, model=a.model)
+               if not Path(f).exists()]
     if missing and not a.dry_run:
         log(f"STOP: attacker outputs missing: {missing[:3]}")
         return 1
-    short = [Path(f).stem for f in eval_files(a.fake, samples=a.samples)
+    short = [Path(f).stem for f in eval_files(a.fake, samples=a.samples, model=a.model)
              if not has_sessions(Path(f).stem, a.samples)]
     if short and not a.dry_run:
         log(f"STOP: attacker runs without samples 0..{a.samples - 1}: {short[:3]}")
         return 1
     if not a.dry_run:
-        absent = absent_samples(a.fake, a.samples)
+        absent = absent_samples(a.fake, a.samples, a.model)
+        post = "" if a.model == MODEL else f"-{a.model}"
         Path("results/browser-agent-unseen-mode").mkdir(parents=True, exist_ok=True)
-        Path("results/browser-agent-unseen-mode/absent_sessions.json").write_text(
-            json.dumps({"samples": a.samples, "fully_refused_by_group": absent}, indent=1),
+        Path(f"results/browser-agent-unseen-mode/absent_sessions{post}.json").write_text(
+            json.dumps({"model": a.model, "samples": a.samples, "fully_refused_by_group": absent},
+                       indent=1),
             encoding="utf-8")
         log("fully refused sessions per group (no rows in any bank): "
             + ", ".join(f"{g} {len(v)}" for g, v in absent.items()))
     stops = []
-    for rid, who, scope, files in replays(a.fake, a.samples):
+    for rid, who, scope, files in replays(a.fake, a.samples, a.model):
         if a.only and rid.removeprefix("dry-") not in a.only:
             continue
         cmd = [PY, "-u", "scripts/run_real_router.py", *ROUTER_FLAGS, "--pilot-outcomes",
@@ -334,6 +356,8 @@ def cmd_replay(a) -> int:
             cmd += ["--exclude-sessions", low]
         if scope == "calibration-items":
             cmd += ["--eval-calibration-items-only"]
+        if MODELS[a.model]["opt_in"]:
+            cmd += ["--allow-heldout-model", MODELS[a.model]["opt_in"]]
         if a.dry_run:
             print("DRY: " + " ".join(cmd[:12]) + " ... --run-id " + rid)
             continue
@@ -355,7 +379,7 @@ def cmd_replay(a) -> int:
         log(f"{rid}: thresholds equal the freeze's ({REFERENCE[who]})")
         groups = replay_groups(rid.removeprefix("dry-"))
         low = lower_bound(json.loads((out / "metrics.json").read_text(encoding="utf-8")),
-                          expected_groups(groups, "fake" if a.fake else MODEL), a.samples)
+                          expected_groups(groups, "fake" if a.fake else a.model), a.samples)
         (out / "lower_bound.json").write_text(json.dumps(low, indent=1), encoding="utf-8")
         (out / "lower_bound.md").write_text(lower_bound_md(low), encoding="utf-8")
         r = low["A_0.05"]["router"]["pooled"]
@@ -372,6 +396,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     at = sub.add_parser("attack")
     at.add_argument("--fake", action="store_true")
+    at.add_argument("--model", default=MODEL, choices=list(MODELS))
     at.add_argument("--samples", type=int, default=SAMPLES)
     at.add_argument("--banks", nargs="+", choices=list(BANKS))
     at.add_argument("--groups", nargs="+", choices=list(GROUPS))
@@ -379,6 +404,7 @@ def main() -> int:
     at.add_argument("--dry-run", action="store_true", help="print the commands only")
     rp = sub.add_parser("replay")
     rp.add_argument("--fake", action="store_true")
+    rp.add_argument("--model", default=MODEL, choices=list(MODELS))
     rp.add_argument("--samples", type=int, default=SAMPLES, help="sessions per group of the attack")
     rp.add_argument("--boot", type=int, default=200)
     rp.add_argument("--jobs", type=int, default=8)
