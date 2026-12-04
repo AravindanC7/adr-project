@@ -56,6 +56,17 @@ Settings (environment variables):
   ADR_DEBUG_STATE=1       GET /session/{id} returns the SessionState, for the demo (#47) and
                           logging, with the map in an X-ADR-Map header; the server console logs
                           each new session id. Never enable it in a session real people take.
+  ADR_DEMO=1              Live demo (mentor request 3, docs/demo.md): a presenter panel at
+                          /presenter.html (files in server/presenter/, served only in demo mode)
+                          shows each session's score, the check chosen for each question and the
+                          pause or clear decision as it happens, and a reset button clears every
+                          demo session. The presenter API (/presenter/*)
+                          needs the presenter key, printed on the console at startup (or set with
+                          ADR_DEMO_KEY; ADR_DEMO_PORT only sets the port in that line).
+                          Sessions are saved only to the demo folder
+                          (ADR_DEMO_DATA_DIR, default demo_data/), never ADR_DATA_DIR, and the
+                          server refuses a folder inside pilot_data/ or dry_run_data/. Refused
+                          with ADR_PILOT=1. The respondent page is the same as ever.
 
 The map's version and file hash stay on the server: in each session's record (_Session.fmap)
 and, when saving, in the saved start record. The page looks the same whatever the status.
@@ -73,13 +84,16 @@ import math
 import os
 import random
 import secrets
+import sys
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi import Response as FastAPIResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
@@ -111,6 +125,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BANK = ROOT / "server" / "stub_items.json"
 FRONTEND_DIR = ROOT / "frontend"
 PILOT_DIR = ROOT / "docs" / "pilot"
+DEFAULT_DEMO_DIR = ROOT / "demo_data"
+PRESENTER_DIR = ROOT / "server" / "presenter"  # demo panel: served only with ADR_DEMO=1
+# Folders that hold real people's answers: the demo never saves into or deletes from them.
+PROTECTED_DIRS = ("pilot_data", "dry_run_data")
 
 # Mechanisms that change what the page shows. Opinion traps, behaviour and style only look at
 # answers (passive), so the page has nothing to inject for them; glitch tokens are out for now.
@@ -121,6 +139,8 @@ EMPTY_MAP = FailureMap(version="empty", cells=[])
 # (AGENTS.md section 8): the live server must never score anyone with one.
 HELDOUT_MARKERS = ("heldout", "held-out", "held_out", "final")
 Hide = Literal["clip", "clear", "clip_aria"]
+# Demo mode only: what an open respondent page shows when its session was reset away.
+DEMO_GONE = "This demo session was reset. Reload the page (F5) to start again."
 
 
 # ---------------------------------------------------------------- request / response bodies
@@ -335,6 +355,28 @@ class _Session:
     done_before: int = 0
     total: int = 0
     fmap: dict[str, Any] = field(default_factory=dict)  # {version, sha256, path} it is scored with
+    started_at: float = field(default_factory=time.time)  # demo panel: newest session first
+
+
+def check_demo_dir(path: str | Path) -> Path:
+    """The demo's data folder, or ValueError if it could hold real people's answers: inside
+    pilot_data/ or dry_run_data/ or containing the repo's own copies of them, or overlapping
+    ADR_DATA_DIR in either direction (the same folder, inside it, or a folder that contains it)."""
+    folder = Path(path).resolve()
+    if any(part in PROTECTED_DIRS for part in folder.parts):
+        raise ValueError(f"demo folder {folder} is inside {'/'.join(PROTECTED_DIRS)}; the demo "
+                         "must never touch real answers. Use demo_data/ (the default).")
+    for name in PROTECTED_DIRS:
+        if (ROOT / name).resolve().is_relative_to(folder):
+            raise ValueError(f"demo folder {folder} contains {name}/; the demo must never touch "
+                             "real answers. Use demo_data/ (the default).")
+    real = os.environ.get("ADR_DATA_DIR")
+    if real:
+        real_dir = Path(real).resolve()
+        if folder.is_relative_to(real_dir) or real_dir.is_relative_to(folder):
+            raise ValueError(f"demo folder {folder} overlaps ADR_DATA_DIR {real_dir}; give the "
+                             "demo its own folder, outside it and not around it")
+    return folder
 
 
 # ---------------------------------------------------------------- app
@@ -353,12 +395,21 @@ def create_app(
     pilot: bool | None = None,
     data_dir: str | Path | None | _Unset = _FROM_ENV,
     map_path: str | Path | None = None,
+    demo: bool | None = None,
+    demo_key: str | None = None,
 ) -> FastAPI:
     """Arguments left out come from the environment (ADR_*). Saving is the exception:
     ADR_DATA_DIR is read only when both `pilot` and `data_dir` are left out, i.e. when the
     whole server is set up from the environment (uvicorn, scripts/run_pilot.ps1). Code that
     builds its own app (tests, the browser-agent harness) never saves into a folder it didn't
     name, so AI sessions can't end up next to the human pilot's answers."""
+    if demo is None:
+        demo = os.environ.get("ADR_DEMO") == "1"
+    if demo:
+        if isinstance(data_dir, _Unset):  # the demo's own folder, never ADR_DATA_DIR
+            data_dir = os.environ.get("ADR_DEMO_DATA_DIR") or DEFAULT_DEMO_DIR
+        if data_dir is not None:
+            data_dir = check_demo_dir(data_dir)
     configured_by_env = pilot is None and isinstance(data_dir, _Unset)
     if os.environ.get("ADR_DEBUG_STATE") == "1":
         configured_by_env = False  # a debug or harness server: never the pilot's folder
@@ -377,6 +428,12 @@ def create_app(
         pilot = os.environ.get("ADR_PILOT") == "1"
     if pilot and os.environ.get("ADR_DEBUG_STATE") == "1":
         raise ValueError("ADR_PILOT=1 with ADR_DEBUG_STATE=1 would expose real sessions' state")
+    if pilot and demo:
+        raise ValueError("ADR_DEMO=1 with ADR_PILOT=1: the demo panel shows every session's "
+                         "score, so it must never run next to the pilot")
+    if demo and os.environ.get("ADR_DEBUG_STATE") == "1":
+        raise ValueError("ADR_DEMO=1 with ADR_DEBUG_STATE=1 would open GET /session/{id} on the "
+                         "respondent side; unset ADR_DEBUG_STATE (scripts/run_demo.* do)")
     if pilot and data_dir is None:
         raise ValueError("ADR_PILOT=1 needs ADR_DATA_DIR, or the pilot's answers are lost")
     store = SessionStore(data_dir) if data_dir else None
@@ -442,7 +499,9 @@ def create_app(
     def get_session(session_id: str) -> _Session:
         s = sessions.get(session_id)
         if s is None:
-            raise HTTPException(404, "unknown session")
+            # Demo only: a respondent page left open across a reset (or a restart) gets a
+            # plain instruction instead of "unknown session". The page shows this text as is.
+            raise HTTPException(404, DEMO_GONE if demo else "unknown session")
         return s
 
     @app.get("/assessments")
@@ -610,9 +669,162 @@ def create_app(
             response.headers["X-ADR-Map"] = f"{s.fmap['version']} sha256:{s.fmap['sha256']}"
             return s.state
 
+    if demo:
+        _add_presenter(app, sessions, store, router, items, map_info,
+                       demo_key or os.environ.get("ADR_DEMO_KEY") or secrets.token_urlsafe(9))
+
     # Last, so the API routes above take precedence over static files.
     app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
     return app
+
+
+# ---------------------------------------------------------------- demo presenter panel
+def _demo_port() -> int:
+    """The port for the startup log line: ADR_DEMO_PORT (set by scripts/run_demo.*), else
+    uvicorn's --port argument, else uvicorn's default 8000."""
+    if os.environ.get("ADR_DEMO_PORT", "").isdigit():
+        return int(os.environ["ADR_DEMO_PORT"])
+    args = sys.argv[1:]
+    for i, arg in enumerate(args):
+        if arg == "--port" and i + 1 < len(args) and args[i + 1].isdigit():
+            return int(args[i + 1])
+        if arg.startswith("--port=") and arg[7:].isdigit():
+            return int(arg[7:])
+    return 8000
+
+
+def _add_presenter(
+    app: FastAPI,
+    sessions: dict[str, _Session],
+    store: SessionStore | None,
+    router: SPRTRouter,
+    items: dict[str, Item],
+    map_info: dict[str, Any],
+    key: str,
+) -> None:
+    """The presenter panel's API (ADR_DEMO=1 only). Everything here is what the respondent page
+    must never see, so every call needs the presenter key in the X-Presenter-Key header."""
+    log.info("ADR_DEMO: presenter panel at http://127.0.0.1:%d/presenter.html#key=%s",
+             _demo_port(), key)
+
+    # The panel's own files live outside frontend/, so a pilot or harness server never serves
+    # them (they name the checks). They hold no data: everything comes from the keyed API.
+    @app.get("/presenter.html", include_in_schema=False)
+    def presenter_page() -> FileResponse:
+        return FileResponse(PRESENTER_DIR / "presenter.html", media_type="text/html")
+
+    @app.get("/presenter.js", include_in_schema=False)
+    def presenter_script() -> FileResponse:
+        return FileResponse(PRESENTER_DIR / "presenter.js", media_type="text/javascript")
+
+    def check_key(given: str | None) -> None:
+        if not given or not secrets.compare_digest(given, key):
+            raise HTTPException(403, "presenter key missing or wrong")
+
+    def final_state(s: _Session) -> str | None:
+        """None while questions remain. Once over: "review" (paused), "cleared", or
+        "undecided" (every question answered, score still between the clear and pause lines)."""
+        if s.current is not None:
+            return None
+        return s.state.status if s.state.status in ("review", "cleared") else "undecided"
+
+    def summary(s: _Session) -> dict[str, Any]:
+        return {
+            "session_id": s.state.session_id,
+            "assessment_id": s.assessment.assessment_id,
+            "status": s.state.status,
+            "score": round(s.state.score, 3),
+            "answered": len(s.responses),
+            "total": s.total or len(s.assessment.item_ids),
+            "finished": s.current is None,
+            "final": final_state(s),
+        }
+
+    @app.get("/presenter/api/sessions")
+    def presenter_sessions(x_presenter_key: str | None = Header(None)) -> dict[str, Any]:
+        check_key(x_presenter_key)
+        newest = sorted(sessions.values(), key=lambda s: -s.started_at)
+        return {
+            "map": {"version": map_info["version"], "sha256": map_info["sha256"]},
+            "thresholds": {"review": round(router.A, 3), "clear": round(router.B, 3),
+                           "escalate": round(router.cfg.escalate_frac * router.A, 3)},
+            "sessions": [summary(s) for s in newest],
+        }
+
+    @app.get("/presenter/api/session/{session_id}")
+    def presenter_session(
+        session_id: str, x_presenter_key: str | None = Header(None)
+    ) -> dict[str, Any]:
+        check_key(x_presenter_key)
+        s = sessions.get(session_id)
+        if s is None:
+            raise HTTPException(404, "unknown session")
+        steps, timeline = [], []
+        score, question = router.cfg.prior_log_odds, 0
+        # Replay the decision after each step, so a session that was cleared and later
+        # reopened (clear_policy "reopen") shows that, not only where it ended up. Read-only:
+        # the router's own status rule on a copy of the state, the session is not touched.
+        replay = s.state.model_copy(update={"score": score, "status": "active", "contrib": {}})
+        for variant_id, outcome, delta in s.state.history:
+            item_id, mech, _ = parse_variant_id(variant_id)
+            if mech != BEHAVIOUR.name:  # behaviour is scored on the same question as the last
+                question += 1
+            score += delta
+            before = replay.status
+            contrib = dict(replay.contrib)
+            if mech is not None:
+                key = router.cap_key(mech)
+                contrib[key] = contrib.get(key, 0.0) + delta
+            replay = replay.model_copy(update={"score": score, "contrib": contrib})
+            replay.status = router._status(replay)
+            if replay.status != before:
+                timeline.append({"question": question, "from": before, "to": replay.status})
+            item = items[item_id]
+            steps.append({
+                "question": question,
+                "item_type": item.item_type,
+                "stem": item.stem[:90],
+                "check": mech or "plain",
+                "outcome": outcome,
+                "delta": round(delta, 3),
+                "score": round(score, 3),
+                "status": replay.status,
+            })
+        if replay.status != s.state.status:  # never expected; trust the live state
+            timeline.append({"question": question, "from": replay.status, "to": s.state.status})
+        now = None
+        if s.current is not None:
+            now = {"check": s.current.mechanism or "plain",
+                   "item_type": items[s.current.item_id].item_type,
+                   "stem": items[s.current.item_id].stem[:90]}
+        return {**summary(s), "steps": steps, "timeline": timeline, "showing_now": now,
+                "candidates": router.explain(s.state, top=3) if s.current is not None else []}
+
+    @app.post("/presenter/api/reset")
+    def presenter_reset(x_presenter_key: str | None = Header(None)) -> dict[str, int]:
+        """Forget every demo session, in memory and in the demo folder, and start fresh."""
+        check_key(x_presenter_key)
+        folder = None
+        if store is not None:
+            try:  # ADR_DATA_DIR may have changed since start-up: check the folder again
+                folder = check_demo_dir(store.dir)
+            except ValueError as e:
+                raise HTTPException(409, str(e)) from e
+        removed = len(sessions)
+        sessions.clear()
+        files = 0
+        if store is not None and folder is not None:
+            for p in folder.glob("*.jsonl"):
+                try:
+                    target = store.path(p.stem)
+                except ValueError:  # not a session file: leave it alone
+                    continue
+                # Only a plain file directly in the checked demo folder, never a link out of it.
+                if target.is_symlink() or target.resolve().parent != folder:
+                    continue
+                files += store.delete(p.stem)
+        log.info("ADR_DEMO: reset, %d sessions and %d files removed", removed, files)
+        return {"sessions_removed": removed, "files_removed": files}
 
 
 app = create_app()
