@@ -182,6 +182,19 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--ai-outcomes", nargs="+", required=True, help="AI outcome files/folders")
+    ap.add_argument(
+        "--eval-outcomes",
+        nargs="+",
+        help="AI outcome files used ONLY as evaluation sessions (e.g. the browser-agent "
+        "unseen-mode run): never fitted, never split, never choosing the checks; the map, the "
+        "check list and the thresholds come from --ai-outcomes and the pilot alone",
+    )
+    ap.add_argument(
+        "--eval-calibration-items-only",
+        action="store_true",
+        help="with --eval-outcomes: keep only rows on the calibration items (matched to the "
+        "copy-paste / document-upload calibration replay, #51)",
+    )
     ap.add_argument("--pilot-outcomes", nargs="+", required=True, help="pilot outcome file(s)")
     ap.add_argument("--exclude-sessions", help="file: human session_ids to drop, one per line")
     low = ap.add_mutually_exclusive_group()
@@ -318,7 +331,7 @@ def main() -> None:
     global _FINGERPRINT
     _FINGERPRINT = run_fingerprint(
         sys.argv[1:],
-        [*args.ai_outcomes, *args.pilot_outcomes, args.bank]
+        [*args.ai_outcomes, *(args.eval_outcomes or []), *args.pilot_outcomes, args.bank]
         + [f for f in (args.low_effort, args.exclude_sessions) if f and Path(f).is_file()],
     )
     run_id = args.run_id or f"real-router-{datetime.now():%Y%m%d-%H%M%S}"
@@ -334,6 +347,21 @@ def main() -> None:
         join = join_ai_sessions(ai, allow_heldout=args.final)
         ai, missing_keys = join.rows, join.missing
         print(f"Composite AI sessions (from {n_before} harness sessions): {join.summary()}")
+    eval_rows = None
+    if args.eval_outcomes:
+        if args.final:
+            raise SystemExit("--eval-outcomes is not for the final run (--final)")
+        eval_rows = read_rows(args.eval_outcomes)
+        eval_rows = eval_rows[eval_rows["respondent_kind"].eq("ai")].reset_index(drop=True)
+        check_allowed(eval_rows)  # no held-out model or held-out survey rows either
+        eval_rows = add_attacker_variant(eval_rows)
+        if not args.per_run_sessions:
+            ej = join_ai_sessions(eval_rows)
+            eval_rows = ej.rows
+            missing_keys = ej.missing  # the evaluation sessions' gaps are the ones that matter
+            print(f"Evaluation-only composite sessions: {ej.summary()}")
+    elif args.eval_calibration_items_only:
+        raise SystemExit("--eval-calibration-items-only needs --eval-outcomes")
     rows = read_rows(args.pilot_outcomes)
     human = rows[rows["respondent_kind"].eq("human") & rows["data_origin"].eq("pilot")]
     if human.empty:
@@ -401,6 +429,14 @@ def main() -> None:
         ai_eval = kept[kept["respondent_kind"].eq("ai")]
         if ai_eval.empty:
             raise SystemExit("--final: there are no held-out AI rows")
+    elif eval_rows is not None:
+        # Only the checks the router was built with (from --ai-outcomes and the pilot): rows of
+        # any other check (e.g. behaviour, which the map has no AI cells for) give no evidence.
+        ai_eval = eval_rows[eval_rows["mechanism"].isna() | eval_rows["mechanism"].isin(mechanisms)]
+        if args.eval_calibration_items_only:
+            ai_eval = ai_eval[ai_eval["item_id"].isin(splits.calibration_item_ids)]
+        if ai_eval.empty:
+            raise SystemExit("--eval-outcomes: no rows of the router's checks to evaluate")
     else:
         ai_eval = splits.calibration
     if ai_eval.empty:
@@ -444,8 +480,7 @@ def main() -> None:
         f"(one person may span sessions; the session is the unit); low-effort sessions per "
         f"fold: {[len(set(f) & set(low_found)) for f in folds]}; "
         f"{len(excluded)} excluded. AI evaluation sessions: "
-        f"{ai_eval['session_id'].nunique()} ({'held-out' if args.final else 'calibration'} "
-        "items). Fitting the per-fold maps..."
+        f"{ai_eval['session_id'].nunique()} ({_eval_label(args)}). Fitting the per-fold maps..."
     )
     maps = all_maps(splits.train, human, folds)
     alphas = sorted({args.alpha, 0.01, EXTRA_ALPHA})
@@ -665,6 +700,8 @@ def main() -> None:
                 "(adr/replay/crossfit.py)",
                 "final": args.final,
                 "ai_outcomes": args.ai_outcomes,
+                "eval_outcomes": args.eval_outcomes,
+                "eval_calibration_items_only": args.eval_calibration_items_only,
                 "pilot_outcomes": args.pilot_outcomes,
                 "bank": args.bank,
                 "assessment_id": assessment.assessment_id,
@@ -683,7 +720,7 @@ def main() -> None:
                 "alphas": alphas,
                 "n_synthetic_per_fold": args.n_synthetic,
                 "n_synthetic_per_fold_in_boot": args.n_synthetic_boot,
-                "ai_eval": "heldout" if args.final else "calibration items",
+                "ai_eval": _eval_kind(args),
                 "n_ai_eval_sessions": int(ai_eval["session_id"].nunique()),
                 "ai_sessions": "per-run"
                 if args.per_run_sessions
@@ -958,6 +995,20 @@ def _sha256(path: str) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _eval_kind(args) -> str:
+    if args.final:
+        return "heldout"
+    if args.eval_outcomes:
+        return ("eval-outcomes, calibration items" if args.eval_calibration_items_only
+                else "eval-outcomes")
+    return "calibration items"
+
+
+def _eval_label(args) -> str:
+    kind = _eval_kind(args)
+    return {"heldout": "held-out items", "calibration items": "calibration items"}.get(kind, kind)
+
+
 def write_inputs(out: Path, args, run_id: str) -> None:
     """inputs.txt next to the outputs: every input file, the settings and the git commit."""
     lines = [
@@ -967,6 +1018,8 @@ def write_inputs(out: Path, args, run_id: str) -> None:
         "command: " + " ".join(sys.argv),
         "ai_outcomes:",
         *[f"  {Path(f).resolve()}" for f in args.ai_outcomes],
+        *(["eval_outcomes:", *[f"  {Path(f).resolve()}" for f in args.eval_outcomes]]
+          if args.eval_outcomes else []),
         "pilot_outcomes:",
         *[f"  {Path(f).resolve()}  sha256 {_sha256(f)}" for f in args.pilot_outcomes],
         f"bank: {Path(args.bank).resolve()}",
