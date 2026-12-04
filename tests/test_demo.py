@@ -393,5 +393,8 @@ def test_demo_scripts_prefer_explicit_then_pilot_bank_then_stub(name, explicit):
 
 def test_presenter_panel_labels_the_live_page_a_prototype():
     html = (Path(__file__).resolve().parents[1] / "server/presenter/presenter.html").read_text()
-    assert ("Prototype: scores decoy + canary only, textbook threshold (A = 4.55). "
+    assert ("Prototype: scores decoy + canary + behaviour only, textbook threshold (A = 4.55). "
             "Evaluated results: see replay.") in html
+    js = (Path(__file__).resolve().parents[1] / "server/presenter/presenter.js").read_text()
+    # the version shown when the server runs another pause line names the same mechanisms
+    assert "Prototype: scores decoy + canary + behaviour only, pause line ${thresholds.review}" in js

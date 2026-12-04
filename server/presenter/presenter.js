@@ -162,7 +162,7 @@ async function tick() {
     $("synthetic").hidden = !/synthetic/i.test(String(all.map.version));
     // The prototype label names the textbook pause line; say so if the server runs another one.
     if (Math.abs(thresholds.review - 4.554) > 0.01) {
-      $("prototype").textContent = `Prototype: scores decoy + canary only, pause line ${thresholds.review} (not the textbook 4.55). Evaluated results: see replay.`;
+      $("prototype").textContent = `Prototype: scores decoy + canary + behaviour only, pause line ${thresholds.review} (not the textbook 4.55). Evaluated results: see replay.`;
     }
     $("map").textContent = `map ${all.map.version} · pause at ${thresholds.review} · escalate at ${thresholds.escalate} · clear at ${thresholds.clear}`;
     if (picked && !all.sessions.some((s) => s.session_id === picked)) picked = null;

@@ -74,7 +74,7 @@ The live page and the evaluated router are not the same system, and the demo say
 * **Live page = prototype.** It runs on the pilot bank's questions (`server/pilot_items.json`,
   12 quiz questions then 12 survey questions; questions only, no participant responses) with
   the textbook pause line A = 4.55. It scores decoys and canaries (plus typing behaviour) only.
-  The panel shows this under its header: "Prototype: scores decoy + canary only, textbook
+  The panel shows this under its header: "Prototype: scores decoy + canary + behaviour only, textbook
   threshold (A = 4.55). Evaluated results: see replay." Both launchers use the pilot bank when
   the file is there (`ADR_ITEMS` / `-Items` still wins) and print which bank they chose.
 * **Recorded AI session.** Play the pilot-bank browser-agent recording (`demo_data/`, from the
