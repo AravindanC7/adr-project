@@ -13,10 +13,11 @@ Two windows side by side:
   reopened (active) at Q5", and a finished session shows its final state: paused, finished
   and cleared, or finished with no decision (score still between the lines).
 
-The lines on the panel are the plain Wald lines from the router's default alpha and beta:
-**pause at 4.554, clear at -2.986** (escalate at 2.277, half the pause line). They are not the
-calibrated thresholds in the report (A_0.05, A_0.01, docs/notes/rq2_calibration.md). With the
-synthetic map, all the numbers show how the router works, not how well.
+By default, the lines on the panel are the plain Wald lines from the router's default alpha and
+beta: **pause at 4.554, clear at -2.986** (escalate at 2.277, half the pause line). These default
+lines are not the calibrated thresholds in the report (A_0.05, A_0.01, docs/notes/rq2_calibration.md);
+see "Router thresholds" below for the setting that uses them. With the synthetic map, all the
+numbers show how the router works, not how well.
 
 ## Start
 
@@ -49,8 +50,10 @@ stops with "Map file not found" instead of building a synthetic map under that n
 Router thresholds: by default the demo pauses at Wald's nominal A (4.55). With
 `ADR_DEMO_ROUTER_RUN=results/real-router/rq2-l012-floor750-reopen-all` (and optionally
 `ADR_DEMO_THRESHOLD=A_0.01`; A_0.05 by default) it uses the frozen calibrated router of that run
-instead, read from the run's `config.yaml` and checked against its `thresholds.csv`; the panel
-shows which. The run's two files come through the team Drive (results/ is not in git).
+instead, read from the run's `config.yaml` and checked against its `thresholds.csv`. The panel
+header names the router in use ("router: nominal Wald A", or "frozen router <run_id> at A_0.05").
+With the frozen router the pause line (0.008 or 0.951) is below the escalate line (2.277), so
+escalation can't happen: the panel hides the escalate marker and shows "escalate n/a". The run's two files come through the team Drive (results/ is not in git).
 The server refuses this setting unless it scores every mechanism the run was calibrated with
 (read from the run's `config.yaml`). Today it scores decoys and canaries only, so it refuses
 `rq2-l012-floor750-reopen-all` (calibrated with opinion traps and style too): the setting is kept

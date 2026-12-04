@@ -842,10 +842,14 @@ def _add_presenter(
     def presenter_sessions(x_presenter_key: str | None = Header(None)) -> dict[str, Any]:
         check_key(x_presenter_key)
         newest = sorted(sessions.values(), key=lambda s: -s.started_at)
+        # The escalate line only means something below the pause line: the pause is checked
+        # first, so at or above it (the frozen router: escalate 2.277, pause 0.008 or 0.951)
+        # escalation can't happen and the panel shows it as n/a (None).
+        escalate = router.cfg.escalate_frac * router.A
         return {
             "map": {"version": map_info["version"], "sha256": map_info["sha256"]},
             "thresholds": {"review": round(router.A, 3), "clear": round(router.B, 3),
-                           "escalate": round(router.cfg.escalate_frac * router.A, 3)},
+                           "escalate": round(escalate, 3) if escalate < router.A else None},
             # Which pause line: the frozen calibrated router of a stored run, or nominal Wald.
             "router": {**(router_info or {"threshold": "nominal Wald A"}),
                        "A": router.A, "B": router.B, "cap": router.mech_cap},

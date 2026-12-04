@@ -66,11 +66,15 @@ def clean_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
-def demo_router(tmp_path, **kw) -> dict:
+def presenter(tmp_path, **kw) -> dict:
     fmap = demo_map().save(tmp_path / "demo_synthetic.json")
     app = create_app(mechanisms=None, pick="router", demo=True, demo_key=KEY,
                      data_dir=tmp_path / "demo_data", map_path=fmap, **kw)
-    return TestClient(app).get("/presenter/api/sessions", headers=H).json()["router"]
+    return TestClient(app).get("/presenter/api/sessions", headers=H).json()
+
+
+def demo_router(tmp_path, **kw) -> dict:
+    return presenter(tmp_path, **kw)["router"]
 
 
 def stored(run: Path, threshold: str) -> tuple[float, float]:
@@ -106,6 +110,30 @@ def test_off_by_default_nominal_wald(clean_env, tmp_path):
     r = demo_router(tmp_path)
     assert r["threshold"] == "nominal Wald A"
     assert r["A"] == pytest.approx(NOMINAL_A) and r["B"] == pytest.approx(NOMINAL_B)
+
+
+@pytest.mark.parametrize("threshold", ["A_0.05", "A_0.01"])
+def test_frozen_router_has_no_escalate_line(clean_env, tmp_path, threshold):
+    """Pause (0.008 / 0.951) is below the escalate line (2.277) and is checked first, so
+    escalation can't happen: the panel gets escalate None (shown as n/a) and the run in use."""
+    run = write_run(tmp_path / "runs")
+    p = presenter(tmp_path, router_run=run, router_threshold=threshold)
+    assert p["thresholds"]["escalate"] is None
+    assert p["thresholds"]["review"] == round(stored(run, threshold)[0], 3)
+    assert p["router"]["run_id"] == "rq2-test-calibration"
+
+
+def test_nominal_router_keeps_its_escalate_line(clean_env, tmp_path):
+    p = presenter(tmp_path)
+    assert p["thresholds"]["escalate"] == round(0.5 * NOMINAL_A, 3) == 2.277
+    assert p["router"]["threshold"] == "nominal Wald A" and "run_id" not in p["router"]
+
+
+def test_presenter_panel_names_the_router_and_hides_an_impossible_escalate_line():
+    js = (ROOT / "server/presenter/presenter.js").read_text(encoding="utf-8")
+    assert "all.router" in js and "frozen router ${r.run_id} at ${r.threshold}" in js
+    assert '"escalate n/a"' in js
+    assert '$("mark-escalate").hidden = thresholds.escalate === null;' in js
 
 
 def test_only_in_demo_mode(clean_env, tmp_path):

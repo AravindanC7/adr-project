@@ -120,7 +120,9 @@ function drawDetail(d) {
   $("history").textContent = history(d.timeline);
   $("history").hidden = !d.timeline.length;
   $("mark-clear").style.left = place(thresholds.clear);
-  $("mark-escalate").style.left = place(thresholds.escalate);
+  // null when escalation can't happen (its line would sit at or past the pause line)
+  $("mark-escalate").hidden = thresholds.escalate === null;
+  if (thresholds.escalate !== null) $("mark-escalate").style.left = place(thresholds.escalate);
   $("mark-review").style.left = place(thresholds.review);
   $("dot").style.left = place(d.score);
   $("dot").title = `score ${d.score}`;
@@ -164,7 +166,10 @@ async function tick() {
     if (Math.abs(thresholds.review - 4.554) > 0.01) {
       $("prototype").textContent = `Prototype: scores decoy + canary + behaviour only, pause line ${thresholds.review} (not the textbook 4.55). Evaluated results: see replay.`;
     }
-    $("map").textContent = `map ${all.map.version} · pause at ${thresholds.review} · escalate at ${thresholds.escalate} · clear at ${thresholds.clear}`;
+    const r = all.router || { threshold: "nominal Wald A" };
+    const inUse = r.run_id ? `frozen router ${r.run_id} at ${r.threshold}` : `router: ${r.threshold}`;
+    const esc = thresholds.escalate === null ? "escalate n/a" : `escalate at ${thresholds.escalate}`;
+    $("map").textContent = `${inUse} · map ${all.map.version} · pause at ${thresholds.review} · ${esc} · clear at ${thresholds.clear}`;
     if (picked && !all.sessions.some((s) => s.session_id === picked)) picked = null;
     const shown = picked || (all.sessions[0] && all.sessions[0].session_id);
     drawList(all.sessions, shown);
