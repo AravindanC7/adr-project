@@ -98,8 +98,8 @@ For each: leaks / does not leak / not tested.
 | Question | Result |
 |---|---|
 | Does anything the browser receives contain a check name, score or id? | does not leak (tests) |
-| Do Qualtrics exports keep anything from our server beyond the token? | not tested |
-| Does Qualtrics strip, rewrite or show the hidden trap text? | not tested |
+| Do Qualtrics exports keep anything from our server beyond the token? | does not leak in Preview (only `__js_adr_t`); live link not tested |
+| Does Qualtrics strip, rewrite or show the hidden trap text? | does not leak in Preview (reached the page intact and stayed hidden); live link not tested |
 | Does the hidden text reach copied text and a printed or saved PDF? | not tested |
 | Does a screen reader read the hidden text? | not tested (hidden as `clip_aria` by default) |
 | Do Preview and the live link behave the same? | not tested |
