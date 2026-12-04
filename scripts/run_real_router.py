@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import multiprocessing
 import sys
 from collections.abc import Callable
@@ -106,6 +107,22 @@ CAP_VARIANTS: dict[str, dict] = {
     "no_cap": {"mech_cap_frac": None},  # ABLATION only: one check may decide on its own
 }
 ABLATIONS = {"no_cap": "router[no_cap] (ablation: single check may decide)"}
+# Replay-only configuration ablations requested after the mentor review.  The frozen main
+# policy remains the default; these are extra rows whose thresholds are recalibrated on the same
+# honest folds.  Names are command-line stable because they are recorded in config.yaml.
+CONFIG_ABLATIONS: dict[str, tuple[str, dict]] = {
+    "cap_0_50": ("router[cap=0.50A]", {"mech_cap_frac": 0.50}),
+    "cap_0_80": ("router[cap=0.80A]", {"mech_cap_frac": 0.80}),
+    "no_cap": ("router[no_cap] (ablation: single check may decide)", {"mech_cap_frac": None}),
+    "no_clearing": ("router[no_clearing]", {"clear": False}),
+    "two_check_clearing": ("router[negative_floor=0.65B]", {"neg_floor_frac": 0.65}),
+    "no_burden_penalty": ("router[lambda_burden=0]", {"lambda_burden": 0.0}),
+    "no_fp_penalty": ("router[lambda_fp=0]", {"lambda_fp": 0.0}),
+    "no_penalties": (
+        "router[lambda_burden=0,lambda_fp=0]",
+        {"lambda_burden": 0.0, "lambda_fp": 0.0},
+    ),
+}
 EXTRA_ALPHA = 0.05  # always reported too
 HEADLINE = "A_0.05"  # the pilot headline: TPR at 5% FPR (1% is secondary: a far tail)
 
@@ -312,6 +329,27 @@ def build_parser() -> argparse.ArgumentParser:
         "style): for each one, rerun router, best_single and all_checks without it (its rows, "
         "variants and map cells removed; same folds and split) and write leave_one_out.csv and a "
         "table in comparison.md. Replay only, no model calls",
+    )
+    ap.add_argument(
+        "--keep-only-mechanisms",
+        help="single-check ablation, comma-separated, in order (or 'all'): for each named check, "
+        "rerun the router with every other mechanism removed. Unavailable checks are skipped. "
+        "Replay only, no model calls",
+    )
+    ap.add_argument(
+        "--ablations",
+        nargs="+",
+        choices=["all", *CONFIG_ABLATIONS],
+        default=[],
+        help="extra replay-only router configurations, or 'all': cap at 0.50A / 0.80A / none, "
+        "clearing off, negative floor 0.65B, and burden / false-positive penalties off. The "
+        "frozen default stays the headline and is never changed",
+    )
+    ap.add_argument(
+        "--frozen-reference",
+        help="directory of the matching frozen calibration run. Before any ablation table is "
+        "written, the main router's A_0.05/A_0.01 thresholds and TPR must reproduce its "
+        "thresholds.csv exactly (apart from floating-point serialization)",
     )
     ap.add_argument(
         "--jobs",
@@ -540,19 +578,30 @@ def main() -> None:
     steps_dir.mkdir(parents=True, exist_ok=True)
     write_inputs(out, args, run_id)
 
-    def loo_context(m: str) -> Context:
-        keep = [x for x in mechanisms if x != m]
+    def mechanism_context(keep: list[str]) -> Context:
+        """The same rows, bank and folds, restricted to exactly ``keep`` mechanisms."""
+        removed = set(mechanisms) - set(keep)
         a_m, items_m, variants_m = load_bank(args.bank, args.assessment_id, keep)
-        human_m = human[human["mechanism"].ne(m)]
+        human_m = human[human["mechanism"].isna() | ~human["mechanism"].isin(removed)]
+        ai_m = ai_eval[ai_eval["mechanism"].isna() | ~ai_eval["mechanism"].isin(removed)]
+        train_m = splits.train[
+            splits.train["mechanism"].isna() | ~splits.train["mechanism"].isin(removed)
+        ]
         return Context(
             a_m,
             items_m,
             variants_m,
             human_m,
-            ai_eval[ai_eval["mechanism"].ne(m)],
-            all_maps(splits.train[splits.train["mechanism"].ne(m)], human_m, folds),
+            ai_m,
+            all_maps(train_m, human_m, folds),
             tuple(x for x in keep if x in PASSIVE_MECHANISMS),
         )
+
+    def loo_context(m: str) -> Context:
+        return mechanism_context([x for x in mechanisms if x != m])
+
+    def keep_context(m: str) -> Context:
+        return mechanism_context([m])
 
     tasks: dict[str, Callable[[], dict]] = {}
     for name in COMPARE:
@@ -560,6 +609,19 @@ def main() -> None:
     for v in variants_cap[1:]:  # extra cap designs: the router only, same split and folds;
         # thresholds from the same procedure on this design's own honest scores
         tasks[f"cap-{v}"] = partial(run, "router", replace(base, **CAP_VARIANTS[v]))
+    ablation_names = list(dict.fromkeys(args.ablations))
+    if "all" in ablation_names:
+        ablation_names = list(CONFIG_ABLATIONS)
+    for name in ablation_names:
+        # Reuse the existing no-cap task when --cap-variant already requested it.
+        if name == "no_cap" and name in variants_cap[1:]:
+            continue
+        # The existing router_noclear policy is exactly the clear=False ablation.
+        if name == "no_clearing":
+            continue
+        tasks[f"ablation-{name}"] = partial(
+            run, "router", replace(cfg, **CONFIG_ABLATIONS[name][1])
+        )
     loo_plan: list[tuple[str, str]] = []
     dropped_done: list[str] = []
     for m in [x.strip() for x in (args.drop_mechanisms or "").split(",") if x.strip()]:
@@ -581,6 +643,18 @@ def main() -> None:
         for pol in policies:
             loo_plan.append((m, pol))
             tasks[f"loo-{m}-{pol}"] = partial(_loo_run, run, loo_context, m, pol, cfg)
+    keep_requested = [
+        x.strip() for x in (args.keep_only_mechanisms or "").split(",") if x.strip()
+    ]
+    if "all" in keep_requested:
+        keep_requested = list(mechanisms)
+    keep_done: list[str] = []
+    for m in dict.fromkeys(keep_requested):
+        if m not in mechanisms:
+            print(f"NOTE: --keep-only-mechanisms {m}: not among the mechanisms used here; skipped")
+            continue
+        keep_done.append(m)
+        tasks[f"keep-{m}"] = partial(_keep_run, run, keep_context, m, cfg)
     betas = [float(b) for b in args.betas.split(",") if b]
     for b in betas:
         tasks[f"beta-{b:g}"] = partial(run, "router", replace(cfg, beta=b))
@@ -588,8 +662,20 @@ def main() -> None:
     done = run_tasks(tasks, steps_dir, args.jobs, args.resume, args.seed)
 
     results: dict[str, dict] = {name: done[f"policy-{name}"] for name in COMPARE}
+    if args.frozen_reference:
+        check_frozen_reference(results["router"], Path(args.frozen_reference))
     for v in variants_cap[1:]:
         results[ABLATIONS.get(v, f"router[{v}]")] = done[f"cap-{v}"]
+    for name in ablation_names:
+        label = CONFIG_ABLATIONS[name][0]
+        if name == "no_cap" and name in variants_cap[1:]:
+            results[label] = done[f"cap-{name}"]
+        elif name == "no_clearing":
+            results[label] = done["policy-router_noclear"]
+        else:
+            results[label] = done[f"ablation-{name}"]
+    for m in keep_done:
+        results[f"router[only:{m}]"] = done[f"keep-{m}"]
     for name, summ in results.items():
         r = summ["results"]
         print(
@@ -650,9 +736,53 @@ def main() -> None:
         for v, label in ABLATIONS.items()
         if label in results
     ]
+    exploratory = "ablation (exploratory, after freeze)"
+    notes += [
+        f"{name}: {exploratory}; it is never a headline result."
+        for name in results
+        if name not in COMPARE
+    ]
+    if loo:
+        notes.append(f"Every leave-one-check-out row: {exploratory}.")
     write_comparison(results, out, headline, notes, loo)
     if loo:
         pd.DataFrame(loo).to_csv(out / "leave_one_out.csv", index=False)
+    ablation_rows = []
+    for name, summ in results.items():
+        if name in COMPARE and name != "router":
+            continue
+        kind = "main" if name == "router" else ("keep_only" if "[only:" in name else "config")
+        for threshold in _ordered(summ):
+            value, ci = summ["results"][threshold], summ["ci95"][threshold]
+            ablation_rows.append(
+                {
+                    "kind": kind,
+                    "label": "frozen policy (reference)" if name == "router" else exploratory,
+                    "threshold_source": (
+                        "frozen" if name == "router" else "recalibrated (same procedure)"
+                    ),
+                    "ablation": name,
+                    "threshold": threshold,
+                    "A": value["A"],
+                    "tpr": value["tpr"],
+                    "tpr_lo": (ci.get("tpr") or (None, None))[0],
+                    "tpr_hi": (ci.get("tpr") or (None, None))[1],
+                    "honest_pause_rate": value["honest_pause_rate"],
+                    "checks_per_honest_session": value["checks_per_honest_session"],
+                }
+            )
+    for row in loo:
+        ablation_rows.append(
+            {
+                "kind": "drop_one",
+                "label": exploratory,
+                "threshold_source": "recalibrated (same procedure)",
+                "ablation": f"drop:{row['dropped']}",
+                **row,
+            }
+        )
+    if ablation_rows:
+        pd.DataFrame(ablation_rows).to_csv(out / "ablations.csv", index=False)
     write_thresholds(results, out)
     pd.DataFrame(curve).to_csv(out / "budget_curve.csv", index=False)
     try:  # scripts/ is not a package: load the plotting script by path
@@ -743,6 +873,8 @@ def main() -> None:
                 "min_upload_sessions_for_tpr": args.min_upload_sessions,
                 "n_missing_keys": None if missing_keys is None else len(missing_keys),
                 "drop_mechanisms": dropped_done,
+                "keep_only_mechanisms": keep_done,
+                "config_ablations": ablation_names,
                 "fingerprint": _FINGERPRINT,
                 "steps": sorted(p.name for p in steps_dir.glob("*.json")),
                 "calibration_frac": args.calibration_frac,
@@ -769,7 +901,7 @@ def main() -> None:
     print(f"\n{(out / 'comparison.md').read_text(encoding='utf-8')}")
     print(
         f"Saved {out}/: comparison.csv/.md, thresholds.csv, budget_curve.csv/.png, "
-        "metrics.json, config.yaml"
+        "ablations.csv (when requested), metrics.json, config.yaml"
     )
 
 
@@ -936,6 +1068,11 @@ def run_fingerprint(argv: list[str], files: list[str]) -> str:
 
 def _loo_run(run, loo_context, m: str, pol: str, cfg) -> dict:
     return run(pol, cfg, loo_context(m))
+
+
+def _keep_run(run, keep_context, m: str, cfg) -> dict:
+    """Build a keep-only context only when its task actually runs (important for --resume)."""
+    return run("router", cfg, keep_context(m))
 
 
 def _task_worker(key: str) -> tuple[str, dict]:
@@ -1163,6 +1300,42 @@ def write_thresholds(results: dict[str, dict], out: Path) -> None:
                 }
             )
     pd.DataFrame(rows).to_csv(out / "thresholds.csv", index=False)
+
+
+def check_frozen_reference(main: dict, reference_dir: Path) -> None:
+    """Stop ablation reporting unless the main row reproduces the matching #51 run.
+
+    Each ablation recalibrates its own threshold, but the unchanged router first has to match the
+    stored calibration run.  This prevents a different input set, fold assignment or router
+    default from being silently presented as a like-for-like ablation.
+    """
+    path = reference_dir / "thresholds.csv"
+    if not path.is_file():
+        raise SystemExit(f"frozen reference is missing {path}")
+    stored = pd.read_csv(path)
+    required = {"policy", "threshold", "A", "tpr"}
+    if not required <= set(stored):
+        raise SystemExit(
+            f"frozen reference {path} lacks columns {sorted(required - set(stored))}"
+        )
+    stored = stored[
+        stored["policy"].eq("router") & stored["threshold"].isin(("A_0.05", "A_0.01"))
+    ]
+    if set(stored["threshold"]) != {"A_0.05", "A_0.01"} or len(stored) != 2:
+        raise SystemExit(f"frozen reference {path} needs one router row for A_0.05 and A_0.01")
+    mismatches = []
+    for threshold in ("A_0.05", "A_0.01"):
+        expected = stored[stored["threshold"].eq(threshold)].iloc[0]
+        actual = main["results"][threshold]
+        for field in ("A", "tpr"):
+            want, got = float(expected[field]), float(actual[field])
+            if not math.isclose(got, want, rel_tol=0.0, abs_tol=1e-12):
+                mismatches.append(f"{threshold}.{field}: frozen {want:.17g}, current {got:.17g}")
+    if mismatches:
+        raise SystemExit(
+            "main router does not reproduce the frozen calibration run; refusing ablation "
+            "outputs:\n  " + "\n  ".join(mismatches)
+        )
 
 
 if __name__ == "__main__":

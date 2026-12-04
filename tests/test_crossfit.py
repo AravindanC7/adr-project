@@ -495,6 +495,93 @@ def test_run_real_router_end_to_end(tmp_path):
     assert list(curve[curve.policy == "router"].beta) == [0.05, 0.2]
 
 
+def test_mentor_ablation_suite_end_to_end(tmp_path):
+    """The wrapper runs on the cross-fit fixture and labels every post-freeze row."""
+    _files(tmp_path)
+    frozen = subprocess.run(
+        _cmd(tmp_path, "--run-id", "frozen"),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert frozen.returncode == 0, frozen.stderr[-3000:]
+    cmd = _cmd(
+        tmp_path,
+        "--ablations",
+        "cap_0_50",
+        "no_clearing",
+        "--keep-only-mechanisms",
+        "decoy",
+        "--drop-mechanisms",
+        "behaviour",
+        "--frozen-reference",
+        str(tmp_path / "real-router" / "frozen"),
+    )
+    cmd[1] = str(ROOT / "scripts" / "ablation_suite.py")
+    proc = subprocess.run(
+        cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False
+    )
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    out = tmp_path / "real-router" / "r"
+    table = pd.read_csv(out / "ablations.csv")
+    assert set(table[table.kind != "main"].label) == {
+        "ablation (exploratory, after freeze)"
+    }
+    assert set(table[table.kind == "main"].label) == {"frozen policy (reference)"}
+    assert set(table[table.kind == "main"].threshold_source) == {"frozen"}
+    assert set(table[table.kind != "main"].threshold_source) == {
+        "recalibrated (same procedure)"
+    }
+    comp = pd.read_csv(out / "comparison.csv")
+    no_clear = comp[comp.policy == "router[no_clearing]"].reset_index(drop=True)
+    baseline = comp[comp.policy == "router_noclear"].reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        no_clear.drop(columns="policy"), baseline.drop(columns="policy"), check_dtype=False
+    )
+    md = (out / "comparison.md").read_text(encoding="utf-8")
+    assert "ablation (exploratory, after freeze)" in md
+    cfg = yaml.safe_load((out / "config.yaml").read_text())
+    assert cfg["final"] is False
+
+
+def test_mentor_ablation_suite_refuses_a_nonreproducing_frozen_reference(tmp_path):
+    _files(tmp_path)
+    proc = subprocess.run(
+        _cmd(tmp_path, "--run-id", "frozen"),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    reference = tmp_path / "real-router" / "frozen"
+    thresholds = pd.read_csv(reference / "thresholds.csv")
+    thresholds.loc[
+        thresholds.policy.eq("router") & thresholds.threshold.eq("A_0.05"), "A"
+    ] += 1.0
+    thresholds.to_csv(reference / "thresholds.csv", index=False)
+
+    cmd = _cmd(
+        tmp_path,
+        "--run-id",
+        "mismatch",
+        "--ablations",
+        "cap_0_50",
+        "--frozen-reference",
+        str(reference),
+    )
+    cmd[1] = str(ROOT / "scripts" / "ablation_suite.py")
+    proc = subprocess.run(
+        cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False
+    )
+    assert proc.returncode != 0
+    assert "does not reproduce the frozen calibration run" in proc.stderr
+    assert not (tmp_path / "real-router" / "mismatch" / "ablations.csv").exists()
+
+
 def test_run_real_router_needs_pilot_rows(tmp_path):
     _files(tmp_path, pilot=False)
     proc = subprocess.run(
