@@ -376,3 +376,22 @@ def test_demo_scripts_refuse_a_missing_explicit_map(tmp_path, name, via_env):
     assert "Map file not found" in run.stderr
     assert not missing.exists()
     assert "Presenter panel" not in run.stdout
+
+
+@pytest.mark.parametrize("name,explicit", [("run_demo.sh", 'if [ -n "${ADR_ITEMS:-}" ]'),
+                                           ("run_demo.ps1", "if ($Items) {")])
+def test_demo_scripts_prefer_explicit_then_pilot_bank_then_stub(name, explicit):
+    """Saturday demo: an explicit bank wins, then the pilot bank's questions if present (no
+    participant responses), then the stub bank; the script prints which one it chose."""
+    text = (SCRIPTS / name).read_text(encoding="utf-8")
+    pilot = "PILOT_BANK=server/pilot_items.json" if name.endswith(".sh") else '$pilotBank = "server\\pilot_items.json"'
+    assert text.index(pilot) < text.index(explicit) < text.index("pilot bank questions") < text.index("stub bank (")
+    assert any(f"Questions: ${b} (${c})" in text
+               for b, c in [("ADR_ITEMS", "BANK_CHOICE"), ("Items", "bankChoice")])
+    assert "pilot_data" not in text
+
+
+def test_presenter_panel_labels_the_live_page_a_prototype():
+    html = (Path(__file__).resolve().parents[1] / "server/presenter/presenter.html").read_text()
+    assert ("Prototype: scores decoy + canary only, textbook threshold (A = 4.55). "
+            "Evaluated results: see replay.") in html
