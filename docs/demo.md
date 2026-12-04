@@ -46,6 +46,12 @@ The script prints which map it chose, e.g. "Map: ... (frozen refit map ...)" or 
 or `ADR_MAP=<map file>`). A map given explicitly must exist: if the file is missing, the script
 stops with "Map file not found" instead of building a synthetic map under that name.
 
+Router thresholds: by default the demo pauses at Wald's nominal A (4.55). With
+`ADR_DEMO_ROUTER_RUN=results/real-router/rq2-l012-floor750-reopen-all` (and optionally
+`ADR_DEMO_THRESHOLD=A_0.01`; A_0.05 by default) it uses the frozen calibrated router of that run
+instead, read from the run's `config.yaml` and checked against its `thresholds.csv`; the panel
+shows which. The run's two files come through the team Drive (results/ is not in git).
+
 To build the frozen refit map, once Arav's PR #71 is merged:
 `python scripts/make_demo_frozen_map.py` (writes `results/failure_map/demo_frozen.json`, no model
 calls). Without it the demo falls back to the synthetic map.
