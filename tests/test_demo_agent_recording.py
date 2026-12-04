@@ -186,3 +186,19 @@ def test_dry_run_counts_new_calls_and_calls_nothing(tmp_path):
     n = (len(dr.demo_mechanisms()) + 1) * N_ITEMS
     assert fake.calls == 0 and rec.calls == n and rec.cached == 0
     assert rec.est_out_tokens == n * 300 and rec.replies == {}
+
+
+def test_a_flow_bank_is_recorded_as_one_session_through_every_part(tmp_path):
+    """A bank with a flow (like the pilot bank) offers one session under the flow's title; the
+    recording takes it through every part and still covers every rendering."""
+    bank = json.loads(dr.DEFAULT_BANK.read_text(encoding="utf-8"))
+    bank["flow"] = {"title": "Quiz and survey", "parts": ["stub-quiz", "stub-survey"]}
+    path = tmp_path / "flow.json"
+    path.write_text(json.dumps(bank), encoding="utf-8")
+    assert dr.bank_sessions(path) == [("stub-quiz", "Quiz and survey")]
+    _, client = fake_client(tmp_path / "cache")
+    rec = dr.RecordingClient(client, dry=False)
+    errors: list[dict] = []
+    pages, served = dr.all_passes(rec, path, errors)
+    assert errors == [] and pages == (len(dr.demo_mechanisms()) + 1) * N_ITEMS
+    assert served == dr.expected_variants(path, dr.demo_mechanisms())

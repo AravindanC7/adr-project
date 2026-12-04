@@ -47,6 +47,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from adr.contracts import PASSIVE_MECHANISMS, parse_variant_id
 from adr.harness.browser_agent import (
     BrowserAgentConfig,
     _debug_state_only_here,
@@ -203,24 +204,37 @@ def take_bank(url: str, bank: Path, client: Any, cfg: BrowserAgentConfig, headle
     With `served`, adds the variant ids the server served (needs its debug state)."""
     from playwright.sync_api import sync_playwright
 
-    from server.app import load_bank
-
-    _, assessments = load_bank(bank)
     answered = 0
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless)
         try:
-            for aid, a in assessments.items():
+            for aid, title in bank_sessions(bank):
                 page = browser.new_page()
-                sid, questions = run_session(page, url, {"title": a.title}, client, MODEL, 0,
+                sid, questions = run_session(page, url, {"title": title}, client, MODEL, 0,
                                              cfg, {"assessment_id": aid}, errors)
                 answered += len(questions)
                 page.close()
                 if served is not None and sid is not None:
-                    served.update(page_state(url, sid)["served"])
+                    # `served` restarts with each part of a flow; `history` keeps every part.
+                    state = page_state(url, sid)
+                    served.update(state["served"])
+                    served.update(h[0] for h in state["history"]
+                                  if parse_variant_id(h[0])[1] not in PASSIVE_MECHANISMS)
         finally:
             browser.close()
     return answered
+
+
+def bank_sessions(bank: Path) -> list[tuple[str, str]]:
+    """(assessment id, title on the start page) for each session the bank offers. A bank with a
+    flow (e.g. the pilot bank) is ONE session under the flow's title, through every part."""
+    from server.app import load_bank, load_flow
+
+    _, assessments = load_bank(bank)
+    flow = load_flow(bank, assessments)
+    if flow:
+        return [(flow.parts[0], flow.title)]
+    return [(aid, a.title) for aid, a in assessments.items()]
 
 
 def expected_variants(bank: Path, mechanisms: dict[str, Any]) -> set[str]:
