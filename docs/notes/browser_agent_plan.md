@@ -221,6 +221,16 @@ Made on 2026-12-02 after review of #67 by Archana and Harshini. At this point, 1
 - notes that its 4096-token limit differs from gpt-mini's 300/1000;
 - carries the threshold labels and the fully refused lower bound into the claude-haiku report.
 
+## Amendment 5 of 2026-12-04 (sampling settings, before any claude-haiku run)
+
+Added on 2026-12-04, before any claude-haiku browser-agent run. It changes no setting: this records what the settings will do. See `freeze_erratum_2026-12-04.md`.
+- **claude-haiku:**
+  - The job asks for temperature 0.7, as the freeze did. Claude Haiku 5.5 refuses a non-default temperature with a 400, so the client drops it and the calls run at the provider default.
+  - The client sends no `thinking` field, so the model runs adaptive thinking at the default effort, as in the freeze's claude-haiku runs.
+  - The run's `config.yaml` will still record the requested 0.7; the cache's `temperature_sent` records what was sent.
+- **gpt-mini (this job):** sent at 0.7, with no reasoning, as in the freeze.
+- **Effect on the reading rule:** none. Router and baselines replay the same sessions, and nothing is tuned. A comparison of the gpt-mini and claude-haiku browser results mixes model with sampling settings, and the write-up says so.
+
 ## Caveats, stated in advance
 
 - This is exploratory and after the freeze.
