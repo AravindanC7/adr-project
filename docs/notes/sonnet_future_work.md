@@ -2,11 +2,9 @@
 
 Status: **not run.** This note is planning only, written after the freeze for the report's future-work section. It cost nothing: no paid calls were made. There is no Sonnet entry in `configs/models.yaml` (that file is frozen) and no batch support in the code.
 
-The professor's limit for this is $100. A full Sonnet run of the freeze design doesn't fit in that at normal prices, so it moved to future work ("afterwards we will see"). This note doesn't approve any run: no batch and no spend until the team agrees on an estimate, a job id and a cap.
+$100 is the professor's suggested limit for this experiment; whether it's a total or what's left is to be confirmed before any run. $41.46 spent to date across all weeks (spend ledger, before the gpt-mini browser-agent job resumed on 2026-12-04). A full Sonnet run of the freeze design doesn't fit in that at normal prices, so it moved to future work ("afterwards we will see"). This note doesn't approve any run: no batch and no spend until the team agrees on an estimate, a job id and a cap.
 
-**Open: is the $100 a course total or what's left?** We haven't confirmed which. The ledger on Arav's machine shows $41.46 spent since Nov 12 (gpt-mini $27.34, claude-haiku $14.12); spend on other machines isn't in it.
-- **If $100 is the course total:** about $58 or less is left, so the $98.56 plan below doesn't fit, and only one of the two batches would (upload or copy-paste L2).
-- **If $100 is what's left:** the plan only just fits.
+If the $100 turns out to be a total, about $58 is left, so the $98.56 plan below doesn't fit and only one of the two batches would (upload or copy-paste L2). If it is what's left, the plan only just fits.
 
 ## Cost estimates
 
