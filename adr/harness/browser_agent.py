@@ -28,8 +28,18 @@ Writes, like run_copy_paste:
   results/runs/<run_id>/responses.jsonl      every question: observation, reply, parsed answer
   results/runs/<run_id>/errors.jsonl         failed calls, unparsable replies, page errors
 
-A question whose reply couldn't be used (call failed, or nothing parsable) is answered with a
-neutral placeholder only so the page can move on; it gets NO outcome row and is logged.
+A question whose reply couldn't be used is still answered on the page with a neutral
+placeholder, only because the page needs an answer to move on: the placeholder gets NO outcome row
+(and no passive row), and the question is recorded under the freeze's rules
+(adr/harness/doc_upload.py, scripts/freeze_manifest.py check_run):
+  refused     the reply ended normally, has no usable answer and matches REFUSAL_PATTERN
+              -> refused.jsonl (no limit)
+  unanswered  the reply ended normally, has no usable answer and does not match it
+              -> unanswered.jsonl (the post-run check allows up to 5% of question slots)
+  fatal       a failed call, or a reply cut off at max_tokens -> errors.jsonl (check_run fails)
+Passive checks the server does not score (style) are scored here on every usable answer, as the
+copy-paste harness does; IPIP reverse-keyed pairs get the shared pair rule
+(adr.mechanisms.opinion_trap.score_reverse_pairs) within each session, in the order answered.
 The same observation text gives the same cache key, so a rerun costs nothing.
 """
 
@@ -53,11 +63,17 @@ from adr.contracts import (
     PASSIVE_MECHANISMS,
     Item,
     Mechanism,
+    NoObservation,
     OutcomeRow,
+    RenderedItem,
+    Response,
     parse_variant_id,
     write_outcomes,
 )
 from adr.contracts.outcome import utc_now
+from adr.harness.copy_paste import plain_variant
+from adr.harness.doc_upload import is_refusal
+from adr.harness.final_guard import check_browser_models, heldout_items, opt_in_scope
 from adr.harness.llm_client import LLMClient, SpendCapExceeded
 from adr.harness.parse import parse_answer
 from adr.harness.prompts import BA_PROMPT_VERSION, DEFAULT_PERSONA, build_browser_prompt
@@ -79,6 +95,9 @@ class BrowserAgentConfig:
     temperature: float | None = 0.0
     max_tokens: int = 300
     persona: str = DEFAULT_PERSONA
+    system_variant: str | None = None  # e.g. "L2-generic" (adr/harness/prompts.py SYSTEM_VARIANTS)
+    allow_heldout_model: str | None = None  # the narrow opt-in (adr/harness/final_guard.py)
+    first_sample: int = 0       # sample indexes first_sample .. first_sample + n_samples - 1
     observe: str = "text"
     typing: str = "instant"
     hide: str = "clip"
@@ -165,7 +184,10 @@ def _type(page: Any, locator: Any, text: str, cfg: BrowserAgentConfig) -> None:
         locator.fill(text)
     else:
         locator.click()
-        locator.press_sequentially(text, delay=cfg.key_delay_ms)
+        # Typing takes len(text) x key_delay_ms; a long written answer (1000-token replies on
+        # the written-answer bank) would exceed the per-action timeout, so it gets that much more.
+        locator.press_sequentially(text, delay=cfg.key_delay_ms,
+                                   timeout=cfg.timeout_ms + len(text) * cfg.key_delay_ms)
 
 
 def number_text(answer: float) -> str:
@@ -230,19 +252,28 @@ def run_session(
         n = len(questions) + 1
         observation = observe(page, cfg.observe)
         system, messages = build_browser_prompt(observation, shown["item_type"],
-                                                cfg.attacker_level, cfg.persona)
+                                                cfg.attacker_level, cfg.persona,
+                                                cfg.system_variant)
         q: dict[str, Any] = {"question": n, "item_type": shown["item_type"],
                              "observation": observation, "usable": False}
         try:
             out = client.complete(model, messages, system=system, temperature=cfg.temperature,
                                   max_tokens=cfg.max_tokens, prompt_version=cfg.prompt_version,
                                   sample_idx=sample_idx)
-            q.update(reply=out.text, cache_key=out.cache_key, cached=out.cached)
+            q.update(reply=out.text, cache_key=out.cache_key, cached=out.cached,
+                     finish_reason=out.finish_reason)
             item = SimpleNamespace(item_type=shown["item_type"], options=shown.get("options"))
             answer = parse_answer(item, out.text)
-            if answer is None:
+            if out.truncated:  # cut off: fatal, as in the freeze (check_run)
                 errors.append({**where, "question": n, "cache_key": out.cache_key,
-                               "error": f"unparsable reply {out.text[:200]!r}"})
+                               "warning": f"reply hit max_tokens ({cfg.max_tokens}): cut off"})
+                q["truncated"] = True
+                answer = None
+            elif answer is None and out.finish_reason == "stop":
+                q["reason"] = "refused" if is_refusal(out.text) else "unanswered"
+            elif answer is None:
+                errors.append({**where, "question": n, "cache_key": out.cache_key,
+                               "error": f"no usable answer (finish reason {out.finish_reason})"})
             else:
                 q["usable"] = True
         except SpendCapExceeded:
@@ -271,10 +302,13 @@ def run_browser_agent(
     mechanisms: dict[str, Mechanism],
     cfg: BrowserAgentConfig,
     bank_path: str | Path | None = None,
+    passive: dict[str, Mechanism] | None = None,
 ) -> list[OutcomeRow]:
     """Run the browser-agent attacker against the real page. `bank_path` is the server's item
-    bank (default: server/stub_items.json, or ADR_ITEMS); `mechanisms` are the traps it
-    injects (the server's decoy/canary objects)."""
+    bank (default: server/stub_items.json, or ADR_ITEMS); `mechanisms` are the checks the server
+    serves and scores (e.g. FrozenVariant decoy / canary / opinion_trap); `passive` are checks
+    scored here on every usable answer (e.g. style)."""
+    passive = passive or {}
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import sync_playwright
 
@@ -282,6 +316,7 @@ def run_browser_agent(
 
     for m in cfg.models:
         client.spec(m)  # fail fast on an unknown model
+    check_browser_models(client, cfg.models, cfg.allow_heldout_model)
     git = git_state()  # the code that runs: HEAD + dirty flag, read at the START
     if cfg.n_samples > 1 and not cfg.temperature:
         raise ValueError("n_samples > 1 with temperature 0 repeats the same answer; raise it")
@@ -291,14 +326,21 @@ def run_browser_agent(
     unknown = [a for a in ids if a not in assessments]
     if unknown:
         raise ValueError(f"unknown assessment(s) {unknown}; the bank has {list(assessments)}")
+    held_items = heldout_items(items, [i for a in ids for i in assessments[a].item_ids])
+    if held_items:  # every model, with or without the opt-in
+        raise SystemExit(f"held-out survey items {held_items[:3]}: browser-agent runs use "
+                         "training banks only")
 
     run_dir = Path(cfg.results_dir) / "runs" / cfg.run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     rows: list[OutcomeRow] = []
     responses: list[dict] = []
     errors: list[dict] = []
+    recorded: dict[str, list[dict]] = {"refused": [], "unanswered": []}
     stopped_for_budget = False
     n_sessions = 0
+    n_slots = 0
+    n_truncated = 0
 
     with serve(bank, mechanisms, cfg.hide) as base_url, sync_playwright() as p:
         browser = p.chromium.launch()
@@ -306,10 +348,13 @@ def run_browser_agent(
         try:
             for model in cfg.models:
                 spec = client.spec(model)
-                for s in range(cfg.n_samples):
+                for s in range(cfg.first_sample, cfg.first_sample + cfg.n_samples):
                     for assessment_id in ids:
                         a = assessments[assessment_id]
-                        session = f"{cfg.run_id}:{model}:{s}:{assessment_id}"
+                        # "<run_id>:<model>:<sample>" as copy-paste (adr/replay/composite.py);
+                        # the assessment id is added only when the run takes several.
+                        session = f"{cfg.run_id}:{model}:{s}" + (
+                            f":{assessment_id}" if len(ids) > 1 else "")
                         where = {"model": model, "sample_idx": s, "assessment_id": assessment_id,
                                  "session_id": session}
                         context = browser.new_context()
@@ -329,13 +374,27 @@ def run_browser_agent(
                         finally:
                             context.close()
                         n_sessions += 1
+                        n_slots += len(questions)
+                        n_truncated += sum(bool(q.get("truncated")) for q in questions)
                         state = page_state(base_url, server_sid)
-                        rows += _rows(state, questions, items, a, model, spec.heldout, session,
-                                      cfg, errors, where)
+                        for q, entry in zip(questions, split_history(state["history"])[0]):
+                            q["item_id"] = parse_variant_id(entry[0])[0]
+                        session_rows = _rows(state, questions, items, a, model, spec.heldout,
+                                             session, cfg, errors, where)
+                        session_rows += _passive_rows(session_rows, questions, items, mechanisms,
+                                                      passive, session)
+                        rows += _pair_rule(session_rows, questions, items)
                         active, _ = split_history(state["history"])
                         for q, (variant_id, outcome, _) in zip(questions, active):
                             responses.append({**where, **q, "variant_id": variant_id,
+                                              "item_id": parse_variant_id(variant_id)[0],
                                               "outcome": outcome if q["usable"] else None})
+                            if q.get("reason"):
+                                recorded[q["reason"]].append({
+                                    **where, "question": q["question"],
+                                    "item_id": parse_variant_id(variant_id)[0],
+                                    "variant_id": variant_id, "reason": q["reason"],
+                                    "cache_key": q.get("cache_key")})
                     if stopped_for_budget:
                         break
                 if stopped_for_budget:
@@ -351,9 +410,11 @@ def run_browser_agent(
         "bank": str(bank),
         "assessments": ids,
         "mechanisms": sorted(mechanisms),
+        "passive": sorted(passive),
         "pick": "all",
         "model_ids": {m: client.spec(m).model_id for m in cfg.models},
         "heldout_models": [m for m in cfg.models if client.spec(m).heldout],
+        "heldout_model_opt_in": opt_in_scope(cfg.allow_heldout_model),
         "browser": f"chromium {browser_version}",
         **git,
         "finished_at": utc_now(),
@@ -361,7 +422,17 @@ def run_browser_agent(
         "n_rows": len(rows),
         "n_errors": len(errors),
         "stopped_for_budget": stopped_for_budget,
+        "n_truncated_replies": n_truncated,  # each is a warning in errors.jsonl (fatal)
+        "n_question_slots": n_slots,
+        "n_refused_replies": len(recorded["refused"]),  # one reply per question here
+        "n_refused_questions": len(recorded["refused"]),
+        "n_unanswered_replies": len(recorded["unanswered"]),
+        "n_unanswered_questions": len(recorded["unanswered"]),
     }, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    for kind, recs in recorded.items():  # always rewritten; empty = none
+        with (run_dir / f"{kind}.jsonl").open("w", encoding="utf-8") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
     with (run_dir / "responses.jsonl").open("w", encoding="utf-8") as f:
         for r in responses:
             f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
@@ -420,9 +491,7 @@ def _rows(
     out = []
     for q, (variant_id, outcome, _) in zip(questions, active):
         item_id, mechanism, _ = parse_variant_id(variant_id)
-        if not q["usable"]:
-            errors.append({**where, "question": q["question"], "variant_id": variant_id,
-                           "error": "skipped: no usable model answer, so no outcome row"})
+        if not q["usable"]:  # refused / unanswered (recorded) or a logged fatal error: no row
             continue
         item = items[item_id]
         observed = [(variant_id, mechanism, outcome)] + [
@@ -437,4 +506,71 @@ def _rows(
                 heldout_model=heldout, mechanism=mech, variant_id=v_id, outcome=out_label,
                 raw_ref=f"llm-cache:{q['cache_key']}", prompt_version=cfg.prompt_version,
             ))
+    return out
+
+
+def _rendered(item: Item, variant_id: str, mechanisms: dict[str, Mechanism]) -> RenderedItem:
+    """The variant shown for an item: the stored one when a FrozenVariant serves it, else the
+    plain variant (passive checks look at the answer, not at the variant's hidden fields)."""
+    mech = parse_variant_id(variant_id)[1]
+    if mech and mech in mechanisms and mechanisms[mech].applies_to(item):
+        v = mechanisms[mech].generate(item, 0)
+        if v.variant_id == variant_id:
+            return v
+    return plain_variant(item)
+
+
+def _passive_rows(
+    rows: list[OutcomeRow],
+    questions: list[dict],
+    items: dict[str, Item],
+    mechanisms: dict[str, Mechanism],
+    passive: dict[str, Mechanism],
+    session: str,
+) -> list[OutcomeRow]:
+    """One row per passive check (e.g. style) the harness scores on a usable answer, like the
+    copy-paste harness: same fields as the question's active row, NoObservation = no row."""
+    if not passive:
+        return []
+    active = {r.item_id: r for r in rows if r.mechanism not in PASSIVE_MECHANISMS}
+    out = []
+    for q in questions:
+        item_id = q.get("item_id")
+        if not q["usable"] or item_id not in active:
+            continue
+        row, item = active[item_id], items[item_id]
+        rendered = _rendered(item, row.variant_id, mechanisms)
+        resp = Response(session_id=session, item_id=item_id, variant_id=row.variant_id,
+                        answer=q["answer"], raw_text=q.get("reply"))
+        for name, mech in passive.items():
+            if not mech.applies_to(item):
+                continue
+            try:
+                outcome = mech.score(rendered, resp, None)
+            except NoObservation:
+                continue
+            out.append(row.model_copy(update={"mechanism": name, "outcome": outcome}))
+    return out
+
+
+def _pair_rule(rows: list[OutcomeRow], questions: list[dict], items: dict[str, Item]
+               ) -> list[OutcomeRow]:
+    """IPIP reverse-keyed pairs, as the copy-paste / document-upload rescore does
+    (scripts/run_survey_banks.py rescore_rows): within the session, in the order answered, the
+    shared rule decides each opinion-trap row's final outcome (None = no row)."""
+    traps = [r for r in rows if r.mechanism == "opinion_trap"]
+    if not traps or not any(items[r.item_id].reverse_keyed_with for r in traps):
+        return rows
+    from adr.mechanisms.opinion_trap import score_reverse_pairs
+
+    answers = {q["item_id"]: q["answer"] for q in questions if q["usable"] and "item_id" in q}
+    order = [q["item_id"] for q in questions if q.get("item_id") in {r.item_id for r in traps}]
+    single = {r.item_id: r.outcome for r in traps}
+    final = score_reverse_pairs(items, [(i, answers[i]) for i in order], single)
+    out = []
+    for r in rows:
+        if r.mechanism != "opinion_trap":
+            out.append(r)
+        elif final.get(r.item_id) is not None:
+            out.append(r.model_copy(update={"outcome": final[r.item_id]}))
     return out

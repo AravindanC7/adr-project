@@ -5,7 +5,13 @@ import pytest
 
 from adr.contracts import Assessment, read_outcomes
 from adr.harness.copy_paste import CopyPasteConfig, plain_variant, run_copy_paste
-from adr.harness.llm_client import FakeProvider, LLMClient, ModelSpec, SpendCapExceeded
+from adr.harness.llm_client import (
+    FakeProvider,
+    LLMClient,
+    ModelSpec,
+    NoCreditError,
+    SpendCapExceeded,
+)
 from adr.harness.parse import parse_answer, parse_option
 from adr.harness.prompts import build_prompt
 from tests.stubs import ITEMS, ITEMS_BY_ID, SkipCanary, SkipStyle, StubCanary, StubDecoy
@@ -330,6 +336,6 @@ def test_rate_limit_waits_then_succeeds_and_fatal_does_not_retry(tmp_path):
 
     client2, fake2 = make_client(tmp_path / "b", fn=broke)
     client2.max_retries, client2._sleep = 5, waits.append
-    with pytest.raises(RuntimeError, match="fatal error after 1 try: .*credit balance"):
+    with pytest.raises(NoCreditError, match="no credit left.*credit balance"):
         client2.complete("fake-a", [{"role": "user", "content": "x"}], prompt_version="t")
     assert fake2.calls == 1
