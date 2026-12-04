@@ -378,11 +378,11 @@ def cmd_replay(a) -> int:
             break
         log(f"{rid}: thresholds equal the freeze's ({REFERENCE[who]})")
         groups = replay_groups(rid.removeprefix("dry-"))
-        low = lower_bound(json.loads((out / "metrics.json").read_text(encoding="utf-8")),
+        bound = lower_bound(json.loads((out / "metrics.json").read_text(encoding="utf-8")),
                           expected_groups(groups, "fake" if a.fake else a.model), a.samples)
-        (out / "lower_bound.json").write_text(json.dumps(low, indent=1), encoding="utf-8")
-        (out / "lower_bound.md").write_text(lower_bound_md(low), encoding="utf-8")
-        r = low["A_0.05"]["router"]["pooled"]
+        (out / "lower_bound.json").write_text(json.dumps(bound, indent=1), encoding="utf-8")
+        (out / "lower_bound.md").write_text(lower_bound_md(bound), encoding="utf-8")
+        r = bound["A_0.05"]["router"]["pooled"]
         log(f"{rid}: {r['r']} of {r['n'] + r['r']} expected sessions not in the replay; "
             f"router TPR at A_0.05 {r['tpr']:.3f}, lower bound {r['tpr_low']:.3f}")
     for s in stops:

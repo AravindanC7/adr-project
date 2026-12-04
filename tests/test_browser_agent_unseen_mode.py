@@ -453,3 +453,47 @@ def test_a_sample_present_only_outside_the_arms_banks_counts_as_a_miss_there():
     low = d.lower_bound(_metrics({"L0": (sessions, 1.0)}, lambda g: exp[g]), exp, 3)
     g = low["A_0.05"]["router"]["groups"]["L0"]
     assert (g["n"], g["r"]) == (2, 1) and g["tpr_low"] == pytest.approx(2 / 3)
+
+
+def test_every_replay_gets_the_low_effort_file_not_the_previous_lower_bound(tmp_path,
+                                                                            monkeypatch):
+    """2026-12-04: cmd_replay reused the name of the low-effort path for the lower-bound dict, so
+    the second replay of a full run was started with a dict for --low-effort and crashed."""
+    import subprocess
+
+    d = _driver()
+    monkeypatch.chdir(tmp_path)
+    man = tmp_path / "manifest.json"
+    man.write_text(json.dumps({"training_outcomes": [{"path": "train.parquet"}],
+                               "pilot": {"path": "pilot.parquet"},
+                               "low_effort_ids": {"path": "low_effort.json"}}))
+    monkeypatch.setattr(d, "MANIFEST", man)
+    monkeypatch.setattr(d, "has_sessions", lambda rid, n: True)
+    monkeypatch.setattr(d, "absent_samples", lambda fake, n, model=d.MODEL: {g: [] for g in d.GROUPS})
+    for f in d.eval_files(False):
+        Path(f).parent.mkdir(parents=True, exist_ok=True)
+        Path(f).write_bytes(b"")
+    thresholds = {"A_0.05": 0.01, "A_0.01": 0.9}
+    for ref in d.REFERENCE.values():
+        Path(ref).mkdir(parents=True, exist_ok=True)
+        (Path(ref) / "metrics.json").write_text(
+            json.dumps({"results": {"router": {"thresholds": thresholds}}}))
+    exp = d.expected_groups(d.PRIMARY, d.MODEL)
+    metrics = _metrics({g: (20, 0.7) for g in d.PRIMARY}, lambda g: exp[g])
+    metrics["results"]["router"]["thresholds"] = thresholds
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        out = Path("results/real-router") / cmd[cmd.index("--run-id") + 1]
+        (out / "metrics.json").write_text(json.dumps(metrics))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(d.subprocess, "run", fake_run)
+    a = type("A", (), {"fake": False, "samples": d.SAMPLES, "boot": 2, "jobs": 1,
+                       "dry_run": False, "only": None, "model": d.MODEL})()
+    assert d.cmd_replay(a) == 0
+    assert len(seen) == 6
+    assert all(c[c.index("--low-effort") + 1] == "low_effort.json" for c in seen)
+    assert all(c[c.index("--exclude-sessions") + 1] == "low_effort.json"
+               for c in seen if "--exclude-sessions" in c)
