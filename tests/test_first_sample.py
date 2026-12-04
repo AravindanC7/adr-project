@@ -274,3 +274,22 @@ def test_rescore_runs_rejects_bad_specs(rescore, spec):
     with pytest.raises(SystemExit, match="BANK=RUN_ID"):
         run("--runs", spec)
     assert loaded == []
+
+
+def test_copy_paste_stops_the_run_when_the_provider_has_no_credit(tmp_path):
+    """A no-credit 429 ends the run once (stopped_for_budget), not one error per call."""
+    from tests.test_llm_client_lock import OPENAI_CREDIT_EXHAUSTED, _Err
+
+    def broke(system, messages):
+        raise _Err(OPENAI_CREDIT_EXHAUSTED, 429)
+
+    client, fake = make_client(tmp_path, broke)
+    assessment, items, variants, mechs = _setup()
+    cfg = CopyPasteConfig(run_id="nc", models=["fake-a"], n_samples=3, temperature=0.7,
+                          results_dir=str(tmp_path), max_workers=1)
+    rows = run_copy_paste(client, assessment, items, variants, mechs, cfg)
+    meta = yaml.safe_load((tmp_path / "runs" / "nc" / "config.yaml").read_text())
+    errors = (tmp_path / "runs" / "nc" / "errors.jsonl").read_text().splitlines()
+    assert rows == [] and meta["stopped_for_budget"] is True
+    assert fake.calls == 1 < meta["n_jobs"]  # one request; the rest stop without one
+    assert any("no credit left" in e for e in errors)

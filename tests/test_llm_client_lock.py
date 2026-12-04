@@ -16,6 +16,7 @@ from adr.harness.llm_client import (
     FakeProvider,
     LLMClient,
     ModelSpec,
+    NoCreditError,
     SpendCapExceeded,
     classify_error,
 )
@@ -107,7 +108,15 @@ OPENAI_QUOTA = ("Error code: 429 - {'error': {'message': 'You exceeded your curr
                 "'type': 'insufficient_quota', 'code': 'insufficient_quota'}}")
 
 
-@pytest.mark.parametrize("msg", [OPENAI_NO_CREDITS, OPENAI_QUOTA])
+# The body OpenAI sent on 2026-12-04 (the gpt-mini browser-agent job), as the SDK prints it.
+OPENAI_CREDIT_EXHAUSTED = (
+    "Error code: 429 - {'error': {'message': 'You have no credits remaining. Add credits to "
+    "continue using the API at https://platform.openai.com/settings/organization/billing/.', "
+    "'type': 'insufficient_quota', 'param': None, 'code': 'credit_balance_exhausted'}}")
+
+
+@pytest.mark.parametrize("msg", [OPENAI_NO_CREDITS, OPENAI_QUOTA, OPENAI_CREDIT_EXHAUSTED,
+                                 "Error code: 429 - {'code': 'credit_balance_exhausted'}"])
 def test_openai_no_credit_429_is_fatal(msg):
     assert classify_error(_Err(msg, 429)) == "fatal"
     assert classify_error(_Err(msg)) == "fatal"
@@ -129,9 +138,38 @@ def test_no_credit_429_stops_after_one_try_without_waiting(tmp_path):
 
     client, fake = client_with(tmp_path, broke)
     client.max_retries, client._sleep = 5, waits.append
-    with pytest.raises(RuntimeError, match="fatal error after 1 try"):
+    with pytest.raises(NoCreditError, match="no credit left; stopping the run"):
         client.complete("m", MSG, prompt_version="t")
     assert fake.calls == 1 and waits == []
+
+
+@pytest.mark.parametrize("msg", [OPENAI_NO_CREDITS, OPENAI_QUOTA, OPENAI_CREDIT_EXHAUSTED])
+def test_no_credit_stops_like_a_spend_cap_so_runners_end_the_run(tmp_path, msg):
+    """Every runner catches SpendCapExceeded and stops the whole run; before this, the browser
+    agent logged one "model call failed" per question (2,690 per run on 2026-12-04)."""
+    def broke(system, messages):
+        raise _Err(msg, 429)
+
+    client, fake = client_with(tmp_path, broke)
+    with pytest.raises(SpendCapExceeded) as info:
+        client.complete("m", MSG, prompt_version="t")
+    assert isinstance(info.value, NoCreditError) and fake.calls == 1
+    # Later uncached calls stop at once, without another request; cached answers still work.
+    with pytest.raises(NoCreditError, match="no credit left"):
+        client.complete("m", [{"role": "user", "content": "another question"}], prompt_version="t")
+    assert fake.calls == 1
+    assert not (tmp_path / "cache" / "_spend_ledger.jsonl").exists() or \
+        (tmp_path / "cache" / "_spend_ledger.jsonl").read_text() == ""
+
+
+def test_bad_key_and_rate_limits_are_not_no_credit(tmp_path):
+    def bad_key(system, messages):
+        raise _Err("Error code: 401 - Incorrect API key provided", 401)
+
+    client, _ = client_with(tmp_path, bad_key)
+    with pytest.raises(RuntimeError, match="fatal error after 1 try") as info:
+        client.complete("m", MSG, prompt_version="t")
+    assert not isinstance(info.value, SpendCapExceeded)
 
 
 # ---------------------------------------------------------------- spend: this job only
