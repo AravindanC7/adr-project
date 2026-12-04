@@ -67,9 +67,36 @@ demo with the pilot switched on, refuses a demo folder that is the same as, insi
 (containing) `pilot_data/`, `dry_run_data/` or the pilot's data folder (`ADR_DATA_DIR`), and
 never uses the pilot's data folder setting. Reset only deletes session files in `demo_data/`.
 
+## Saturday demo: live prototype, then the evaluated numbers from replay
+
+The live page and the evaluated router are not the same system, and the demo says so.
+
+* **Live page = prototype.** It runs on the pilot bank's questions (`server/pilot_items.json`,
+  12 quiz questions then 12 survey questions; questions only, no participant responses) with
+  the textbook pause line A = 4.55. It scores decoys and canaries (plus typing behaviour) only.
+  The panel shows this under its header: "Prototype: scores decoy + canary + behaviour only, textbook
+  threshold (A = 4.55). Evaluated results: see replay." Both launchers use the pilot bank when
+  the file is there (`ADR_ITEMS` / `-Items` still wins) and print which bank they chose.
+* **Recorded AI session.** Play the pilot-bank browser-agent recording (`demo_data/`, from the
+  shared drive's `demo` folder) through the live page, as described in #71. It is a post-freeze
+  demo asset, not an evaluation result.
+* **Evaluated numbers = replay.** Show the figure from `scripts/demo_replay_figure.py`: the
+  frozen router against the best single check and all checks, on the held-out unseen-model
+  sessions at the frozen A_0.05, with 95% CIs, for both co-primary replays. It only reads stored
+  replay outputs (`results/real-router/freeze-2026-11-26d-unseen-model-*/comparison.csv`); it
+  makes no runs and no model calls, and it writes to `demo_data/` (gitignored). The PNG is also
+  on the shared drive.
+
+Why not the calibrated thresholds on the live page: they were calibrated with opinion traps and
+style scored too, which the live server doesn't score yet. On the pilot bank they would pause
+most honest respondents within the first few quiz questions (see #73). #73
+keeps that setting for later and refuses to start while mechanisms are missing.
+
 ## Running order on the day
 
-Use the **Stub survey** for both sessions, not the Stub quiz. On the quiz only decoys are
+With the pilot bank there is one assessment, "Quiz and survey"; use it for both sessions. On
+the stub bank (no pilot file):
+use the **Stub survey** for both sessions, not the Stub quiz. On the quiz only decoys are
 picked, and decoys alone can't reach the pause line, so an AI-like session done by hand does
 not pause there.
 
