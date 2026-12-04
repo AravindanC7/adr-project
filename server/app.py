@@ -457,6 +457,9 @@ def create_app(
     sessions: dict[str, _Session] = {}
 
     app = FastAPI(title="Survey server", docs_url=None, redoc_url=None, openapi_url=None)
+    # Not a route: lets server/qualtrics.py free a session's memory (idle or finished) while
+    # keeping its saved file. Withdraw is what deletes.
+    app.state.release = lambda session_id: sessions.pop(session_id, None)
 
     def pick_all(s: _Session) -> Choice | None:
         """Next item in display order, carrying a check whenever it has one (pilot design)."""
