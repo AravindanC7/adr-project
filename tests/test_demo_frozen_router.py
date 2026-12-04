@@ -37,10 +37,15 @@ def deploy(a: float) -> dict:
             "clear_policy": "reopen"}
 
 
-def write_run(root: Path, run_id="rq2-test-calibration", csv_a05=A05, **cfg_extra) -> Path:
+SCORED = ["canary", "decoy"]  # what the live server scores today (plus behaviour)
+CALIBRATED = ["canary", "decoy", "opinion_trap", "style"]  # what #51 calibrated with
+
+
+def write_run(root: Path, run_id="rq2-test-calibration", csv_a05=A05, mechanisms=SCORED,
+              **cfg_extra) -> Path:
     run = root / run_id
     run.mkdir(parents=True)
-    cfg = {"run_id": run_id, "mode": "real_router_crossfit",
+    cfg = {"run_id": run_id, "mode": "real_router_crossfit", "mechanisms": list(mechanisms),
            "router_thresholds": {"A_0.05": A05, "A_0.01": A01},
            "router_deploy_config": {"A_0.05": deploy(A05), "A_0.01": deploy(A01)}, **cfg_extra}
     (run / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
@@ -138,10 +143,26 @@ def test_later_router_fields_keep_their_defaults(clean_env, tmp_path):
     assert cfg.clear_requires_style_human is False and cfg.clear_policy == "reopen"
 
 
+def test_refuses_a_run_calibrated_with_mechanisms_the_server_does_not_score(clean_env, tmp_path):
+    run = write_run(tmp_path / "runs", mechanisms=CALIBRATED)
+    with pytest.raises(ValueError, match=r"doesn't score \['opinion_trap', 'style'\]"):
+        demo_router(tmp_path, router_run=run)
+
+
+def test_refuses_a_run_that_does_not_list_its_mechanisms(clean_env, tmp_path):
+    run = write_run(tmp_path / "runs", mechanisms=[])
+    with pytest.raises(ValueError, match="doesn't list the mechanisms"):
+        load_frozen_router_config(run, "A_0.05")
+
+
 @pytest.mark.skipif(not REAL_RUN.is_dir(), reason="the #51 calibration run is not on this machine")
 @pytest.mark.parametrize("threshold", ["A_0.05", "A_0.01"])
 def test_the_real_calibration_run(clean_env, tmp_path, threshold):
-    r = demo_router(tmp_path, router_run=REAL_RUN, router_threshold=threshold)
+    """The stored values load exactly; and today's live server, which scores decoys and canaries
+    only, refuses to route with them (intended), naming what it doesn't score."""
+    cfg, info = load_frozen_router_config(REAL_RUN, threshold)
     a, b = stored(REAL_RUN, threshold)
-    assert r["A"] == a and r["B"] == b
-    assert r["cap"] == pytest.approx(0.65 * NOMINAL_A, rel=1e-12)
+    assert cfg.upper == info["A"] == a and cfg.lower is None and b == NOMINAL_B
+    assert info["mechanisms"] == CALIBRATED
+    with pytest.raises(ValueError, match=r"doesn't score \['opinion_trap', 'style'\]"):
+        demo_router(tmp_path, router_run=REAL_RUN, router_threshold=threshold)

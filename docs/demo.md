@@ -51,6 +51,10 @@ Router thresholds: by default the demo pauses at Wald's nominal A (4.55). With
 `ADR_DEMO_THRESHOLD=A_0.01`; A_0.05 by default) it uses the frozen calibrated router of that run
 instead, read from the run's `config.yaml` and checked against its `thresholds.csv`; the panel
 shows which. The run's two files come through the team Drive (results/ is not in git).
+The server refuses this setting unless it scores every mechanism the run was calibrated with
+(read from the run's `config.yaml`). Today it scores decoys and canaries only, so it refuses
+`rq2-l012-floor750-reopen-all` (calibrated with opinion traps and style too): the setting is kept
+for when the live server scores them all, and the demo runs at the nominal A.
 
 To build the frozen refit map, once Arav's PR #71 is merged:
 `python scripts/make_demo_frozen_map.py` (writes `results/failure_map/demo_frozen.json`, no model

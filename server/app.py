@@ -74,7 +74,8 @@ Settings (environment variables):
                           (router_deploy_config[ADR_DEMO_THRESHOLD]) and must match the router row
                           of its thresholds.csv exactly; nothing is typed by hand. A_0.05 by
                           default (ADR_DEMO_THRESHOLD=A_0.05 | A_0.01). Held-out / final runs
-                          are refused.
+                          are refused, and so is a run calibrated with any mechanism this server
+                          doesn't score (today: opinion_trap and style), which names them.
 
 The map's version and file hash stay on the server: in each session's record (_Session.fmap)
 and, when saving, in the saved start record. The page looks the same whatever the status.
@@ -336,7 +337,12 @@ def load_frozen_router_config(
     deploy = dict(deploy)
     if deploy.get("mech_group_caps"):
         deploy["mech_group_caps"] = {k: tuple(v) for k, v in deploy["mech_group_caps"].items()}
+    used = cfg.get("mechanisms")
+    if not isinstance(used, list) or not used:
+        raise ValueError(f"{where}: config.yaml doesn't list the mechanisms the run calibrated "
+                         "with ('mechanisms'), so the server can't check it scores them all")
     info = {"run_id": run_id, "threshold": threshold, "A": stored_a,
+            "mechanisms": sorted(str(m) for m in used),
             "sha256": hashlib.sha256(cfg_path.read_bytes() + thr_path.read_bytes()).hexdigest()[:12]}
     return RouterConfig(**deploy), info
 
@@ -526,6 +532,16 @@ def create_app(
             raise ValueError("ADR_DEMO_ROUTER_RUN is a demo setting: it needs ADR_DEMO=1")
         router_config, router_info = load_frozen_router_config(
             router_run, router_threshold or os.environ.get("ADR_DEMO_THRESHOLD", "A_0.05"))
+        # The thresholds were calibrated with every one of the run's mechanisms giving evidence.
+        # A server that scores fewer would pause honest people far more often than calibrated.
+        scored = set(mechanisms) | {BEHAVIOUR.name}
+        missing = sorted(set(router_info["mechanisms"]) - scored)
+        if missing:
+            raise ValueError(
+                f"ADR_DEMO_ROUTER_RUN={router_run}: run {router_info['run_id']!r} was calibrated "
+                f"with {router_info['mechanisms']}, but this server doesn't score {missing}. "
+                "Its thresholds would over-pause honest respondents here; leave the setting off "
+                "until the live server scores every one of them.")
         log.info("ADR_DEMO: frozen router %s at %s (A=%r)", router_info["run_id"],
                  router_info["threshold"], router_info["A"])
     else:
