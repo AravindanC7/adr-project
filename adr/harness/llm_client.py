@@ -45,6 +45,13 @@ class SpendCapExceeded(RuntimeError):
     """Raised before an uncached call when this week's spend has reached the cap."""
 
 
+class NoCreditError(SpendCapExceeded):
+    """The provider account has no credit left (e.g. OpenAI's 429 "You have no credits remaining",
+    code credit_balance_exhausted / type insufficient_quota). Never retried. A SpendCapExceeded,
+    so every runner stops the whole run on it, as at a spend cap, instead of logging one failed
+    call per question and moving on. Add credits, then rerun: answered calls are cached."""
+
+
 class AttachmentsNotSupported(TypeError):
     """The provider can't take files. A TypeError, so classify_error treats it as fatal."""
 
@@ -290,8 +297,15 @@ _KEY_WORDS = ("invalid api key", "api key not valid", "invalid x-api-key", "inco
 # Fatal even on a 429: no credit left, or a bad key. Retrying cannot help. OpenAI answers an
 # empty balance with 429 "You have no credits remaining" / code insufficient_quota (a real rate
 # limit is rate_limit_exceeded); Anthropic says "credit balance". Retrying those only stalls a run.
-_NO_CREDIT_WORDS = ("credit balance", "no credits remaining", "insufficient_quota")
+_NO_CREDIT_WORDS = ("credit balance", "no credits remaining", "insufficient_quota",
+                    "credit_balance_exhausted")
 _ALWAYS_FATAL_WORDS = (*_NO_CREDIT_WORDS, *_KEY_WORDS)
+
+
+def is_no_credit(e: Exception) -> bool:
+    """The provider says the account has no credit left (a fatal 429, never a rate limit)."""
+    msg = str(e).lower()
+    return any(w in msg for w in _NO_CREDIT_WORDS)
 _FATAL_WORDS = (*_ALWAYS_FATAL_WORDS, "billing", "not found")
 
 
@@ -390,6 +404,8 @@ class LLMClient:
         self._spent_here = 0.0  # this instance's own paid calls (the job when job_id is None)
         self._warned_no_price: set[str] = set()
         self._no_temperature: set[str] = set()
+        # model -> the no-credit message: later uncached calls stop at once, without a request
+        self._no_credit: dict[str, str] = {}
 
     # -- construction
     @classmethod
@@ -558,6 +574,8 @@ class LLMClient:
                     f"cap ${self.job_spend_cap_usd:.2f}; cached answers still work"
                 )
 
+        if model in self._no_credit:
+            raise NoCreditError(self._no_credit[model])
         provider = self._provider(model)
         files = {"attachments": attachments} if attachments else {}  # old providers lack the arg
         sent_temperature = None if model in self._no_temperature else temperature
@@ -580,6 +598,13 @@ class LLMClient:
                     sent_temperature = None
                     continue
                 attempt += 1
+                if kind == "fatal" and is_no_credit(e):
+                    note = (f"{model}: the provider account has no credit left; stopping the run "
+                            f"(not retried). Add credits, then rerun: answered calls are cached. "
+                            f"{type(e).__name__}: {str(e)[:300]}")
+                    with self._lock:
+                        self._no_credit[model] = note
+                    raise NoCreditError(note) from e
                 limit = self.max_connection_retries if kind == "connection" else self.max_retries
                 if kind == "fatal" or attempt >= limit:
                     raise RuntimeError(

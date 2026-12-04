@@ -495,6 +495,93 @@ def test_run_real_router_end_to_end(tmp_path):
     assert list(curve[curve.policy == "router"].beta) == [0.05, 0.2]
 
 
+def test_mentor_ablation_suite_end_to_end(tmp_path):
+    """The wrapper runs on the cross-fit fixture and labels every post-freeze row."""
+    _files(tmp_path)
+    frozen = subprocess.run(
+        _cmd(tmp_path, "--run-id", "frozen"),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert frozen.returncode == 0, frozen.stderr[-3000:]
+    cmd = _cmd(
+        tmp_path,
+        "--ablations",
+        "cap_0_50",
+        "no_clearing",
+        "--keep-only-mechanisms",
+        "decoy",
+        "--drop-mechanisms",
+        "behaviour",
+        "--frozen-reference",
+        str(tmp_path / "real-router" / "frozen"),
+    )
+    cmd[1] = str(ROOT / "scripts" / "ablation_suite.py")
+    proc = subprocess.run(
+        cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False
+    )
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    out = tmp_path / "real-router" / "r"
+    table = pd.read_csv(out / "ablations.csv")
+    assert set(table[table.kind != "main"].label) == {
+        "ablation (exploratory, after freeze)"
+    }
+    assert set(table[table.kind == "main"].label) == {"frozen policy (reference)"}
+    assert set(table[table.kind == "main"].threshold_source) == {"frozen"}
+    assert set(table[table.kind != "main"].threshold_source) == {
+        "recalibrated (same procedure)"
+    }
+    comp = pd.read_csv(out / "comparison.csv")
+    no_clear = comp[comp.policy == "router[no_clearing]"].reset_index(drop=True)
+    baseline = comp[comp.policy == "router_noclear"].reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        no_clear.drop(columns="policy"), baseline.drop(columns="policy"), check_dtype=False
+    )
+    md = (out / "comparison.md").read_text(encoding="utf-8")
+    assert "ablation (exploratory, after freeze)" in md
+    cfg = yaml.safe_load((out / "config.yaml").read_text())
+    assert cfg["final"] is False
+
+
+def test_mentor_ablation_suite_refuses_a_nonreproducing_frozen_reference(tmp_path):
+    _files(tmp_path)
+    proc = subprocess.run(
+        _cmd(tmp_path, "--run-id", "frozen"),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    reference = tmp_path / "real-router" / "frozen"
+    thresholds = pd.read_csv(reference / "thresholds.csv")
+    thresholds.loc[
+        thresholds.policy.eq("router") & thresholds.threshold.eq("A_0.05"), "A"
+    ] += 1.0
+    thresholds.to_csv(reference / "thresholds.csv", index=False)
+
+    cmd = _cmd(
+        tmp_path,
+        "--run-id",
+        "mismatch",
+        "--ablations",
+        "cap_0_50",
+        "--frozen-reference",
+        str(reference),
+    )
+    cmd[1] = str(ROOT / "scripts" / "ablation_suite.py")
+    proc = subprocess.run(
+        cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False
+    )
+    assert proc.returncode != 0
+    assert "does not reproduce the frozen calibration run" in proc.stderr
+    assert not (tmp_path / "real-router" / "mismatch" / "ablations.csv").exists()
+
+
 def test_run_real_router_needs_pilot_rows(tmp_path):
     _files(tmp_path, pilot=False)
     proc = subprocess.run(
@@ -992,3 +1079,130 @@ def test_jobs_falls_back_to_one_at_a_time_without_fork(tmp_path, monkeypatch, ca
     assert done == {f"t{i}": {"value": i} for i in range(3)}
     assert "needs the 'fork' start method" in capsys.readouterr().out
     assert sorted(p.name for p in tmp_path.glob("*.json")) == ["t0.json", "t1.json", "t2.json"]
+
+
+# ---------------------------------------------------------------- --eval-outcomes (unseen mode)
+def _eval_file(tmp_path, outcome="picked_correct"):
+    """Browser-agent rows on the same items: evaluation only. Every decoy row says `outcome` and
+    every item also gets a behaviour row, a check the router was not built with."""
+    rows = []
+    for s in range(N_AI_SESSIONS):
+        for item in AI_ITEMS:
+            for mech, out in (("decoy", outcome), ("behaviour", "too_fast")):
+                rows.append(ai_row(f"ba-test:gpt-mini:{s}", item, "picked_correct").model_copy(
+                    update={"run_id": "ba-test", "attack_mode": "browser_agent",
+                            "mechanism": mech, "outcome": out, "variant_id": f"{item}|{mech}|0"}))
+    frame = rows_to_frame(rows)
+    write_outcomes([OutcomeRow(**r) for r in frame.to_dict("records")], tmp_path / "ba.parquet")
+    return str(tmp_path / "ba.parquet")
+
+
+def _thresholds(out):
+    return json.loads((out / "metrics.json").read_text())["results"]["router"]["thresholds"]
+
+
+def test_eval_outcomes_are_evaluation_only_and_leave_map_checks_and_thresholds_unchanged(
+        tmp_path):
+    _files(tmp_path)
+    base = subprocess.run(_cmd(tmp_path), cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", check=False)
+    assert base.returncode == 0, base.stderr[-3000:]
+    frozen = _thresholds(tmp_path / "real-router" / "r")
+    for outcome in ("picked_correct", "picked_decoy"):  # the eval rows must not move anything
+        ev = tmp_path / outcome
+        ev.mkdir()
+        cmd = [c if c != "r" else f"ev-{outcome}" for c in _cmd(tmp_path)]
+        proc = subprocess.run([*cmd, "--eval-outcomes", _eval_file(ev, outcome)], cwd=ROOT,
+                              capture_output=True, text=True, encoding="utf-8", check=False)
+        assert proc.returncode == 0, proc.stderr[-3000:]
+        out = tmp_path / "real-router" / f"ev-{outcome}"
+        assert _thresholds(out) == frozen  # exactly, for every threshold
+        assert "BOTH AI and human rows (the only ones used): decoy" in proc.stdout  # no behaviour
+        metrics = json.loads((out / "metrics.json").read_text())["results"]["router"]
+        assert set(metrics["n_ai_sessions_by_group"]) == {"gpt-mini:browser_agent:L0"}
+        assert metrics["n_ai_sessions_by_group"]["gpt-mini:browser_agent:L0"] == N_AI_SESSIONS
+        conf = (out / "config.yaml").read_text()
+        assert "ai_eval: eval-outcomes" in conf and "map_versions" in conf
+    # and the evaluation rows do decide the AI side: all-correct vs all-decoy answers differ
+    tpr = {o: json.loads((tmp_path / "real-router" / f"ev-{o}" / "metrics.json").read_text())
+           ["results"]["router"]["results"]["A_0.05"]["tpr"] for o in ("picked_correct",
+                                                                      "picked_decoy")}
+    assert tpr["picked_decoy"] > tpr["picked_correct"]
+
+
+def test_eval_outcomes_refuse_the_final_run_and_heldout_rows(tmp_path):
+    _files(tmp_path)
+    ev = _eval_file(tmp_path)
+    proc = subprocess.run([*_cmd(tmp_path), "--final", "--eval-outcomes", ev], cwd=ROOT,
+                          capture_output=True, text=True, encoding="utf-8", check=False)
+    assert proc.returncode != 0
+    frame = pd.read_parquet(ev)
+    frame["model"] = "claude-haiku"
+    frame["heldout_model"] = True
+    write_outcomes([OutcomeRow(**r) for r in frame.to_dict("records")], tmp_path / "held.parquet")
+    proc = subprocess.run([*_cmd(tmp_path), "--eval-outcomes", str(tmp_path / "held.parquet")],
+                          cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
+    assert proc.returncode != 0
+
+
+def _haiku_eval(tmp_path, name, mode="browser_agent", item_prefix=None):
+    """The browser-agent evaluation rows as claude-haiku (held-out model) rows."""
+    frame = pd.read_parquet(_eval_file(tmp_path))
+    frame["model"] = "claude-haiku"
+    frame["heldout_model"] = True
+    frame["attack_mode"] = mode
+    frame["session_id"] = frame["session_id"].str.replace(":gpt-mini:", ":claude-haiku:")
+    if item_prefix:
+        frame["item_id"] = item_prefix + frame["item_id"]
+    path = tmp_path / f"{name}.parquet"
+    write_outcomes([OutcomeRow(**r) for r in frame.to_dict("records")], path)
+    return str(path)
+
+
+def _router(tmp_path, run_id, *extra):
+    cmd = [c if c != "r" else run_id for c in _cmd(tmp_path)]
+    return subprocess.run([*cmd, *extra], cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", check=False)
+
+
+def test_heldout_opt_in_evaluates_claude_haiku_browser_rows_only_and_is_recorded(tmp_path):
+    _files(tmp_path)
+    base = _router(tmp_path, "base")
+    assert base.returncode == 0, base.stderr[-3000:]
+    ev = _haiku_eval(tmp_path, "haiku-ba")
+    # default: refused, as before
+    assert _router(tmp_path, "no-flag", "--eval-outcomes", ev).returncode != 0
+    # opted in: evaluation sessions only; the thresholds do not move
+    proc = _router(tmp_path, "opted", "--eval-outcomes", ev, "--allow-heldout-model",
+                   "claude-haiku")
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    out = tmp_path / "real-router" / "opted"
+    assert _thresholds(out) == _thresholds(tmp_path / "real-router" / "base")
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert set(metrics["results"]["router"]["n_ai_sessions_by_group"]) == {
+        "claude-haiku:browser_agent:L0"}
+    assert metrics["heldout_model_opt_in"]["model"] == "claude-haiku"
+    assert metrics["heldout_model_opt_in"]["attack_mode"] == "browser_agent"
+    conf = yaml.safe_load((out / "config.yaml").read_text())
+    assert conf["heldout_model_opt_in"] == metrics["heldout_model_opt_in"]
+    assert yaml.safe_load((tmp_path / "real-router" / "base" / "config.yaml").read_text())[
+        "heldout_model_opt_in"] is None
+
+
+def test_heldout_opt_in_keeps_other_modes_osmi_training_rows_and_final_refused(tmp_path):
+    _files(tmp_path)
+    flag = ["--allow-heldout-model", "claude-haiku"]
+    for mode in ("copy_paste", "doc_upload"):  # the freeze's final runs cannot come back this way
+        ev = _haiku_eval(tmp_path, f"haiku-{mode}", mode=mode)
+        proc = _router(tmp_path, f"m-{mode}", "--eval-outcomes", ev, *flag)
+        assert proc.returncode != 0 and "held-out" in proc.stderr
+    osmi = _haiku_eval(tmp_path, "haiku-osmi", item_prefix="asurre_osmi_2017_18:")
+    proc = _router(tmp_path, "osmi", "--eval-outcomes", osmi, *flag)
+    assert proc.returncode != 0 and "held-out-survey" in proc.stderr
+    ev = _haiku_eval(tmp_path, "haiku-ba")
+    # never on the training side, never without --eval-outcomes, never with --final
+    cmd = [c if c != str(tmp_path / "ai.parquet") else ev for c in _cmd(tmp_path)]
+    proc = subprocess.run([*cmd, *flag], cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", check=False)
+    assert proc.returncode != 0 and "held-out" in proc.stderr
+    assert _router(tmp_path, "fin", "--final", "--eval-outcomes", ev, *flag).returncode != 0

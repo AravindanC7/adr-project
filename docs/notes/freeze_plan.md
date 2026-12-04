@@ -1,5 +1,7 @@
 # Experiment freeze, Sun Nov 22: the final run (plan, not run)
 
+> **Erratum (2026-12-04):** claude-haiku's temperature 0.7 was requested but not sent (provider default), and it ran with adaptive thinking; gpt-mini ran at 0.7 without reasoning. No results change; see `freeze_erratum_2026-12-04.md`.
+
 Driver: `scripts/freeze_run.sh`. It needs #50 (cache-key lock, per-job spend cap) and #51
 (calibration) merged, and a checkout at tag `freeze-2026-11-26d`. Apart from two smoke calls on a
 training item (below), the only paid runs so far are five halted launches: tag

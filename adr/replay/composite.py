@@ -36,6 +36,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from adr.harness.final_guard import HELDOUT_OPT_IN
+
 KEY = ("model", "attack_mode", "attacker_variant", "sample")
 GROUP = ("model", "attack_mode", "attacker_variant")
 # prompt_version suffix ("<base>+<suffix>") -> attacker variant name. None = the suffix is part of
@@ -86,11 +88,20 @@ def source_of(item_id: str) -> str:
     return item_id.split(":", 1)[0]
 
 
-def check_allowed(rows: pd.DataFrame) -> None:
-    """Refuse held-out model rows, the excluded models and the held-out (OSMI) survey."""
+def check_allowed(rows: pd.DataFrame, allow_heldout_model: str | None = None) -> None:
+    """Refuse held-out model rows, the excluded models and the held-out (OSMI) survey.
+
+    `allow_heldout_model` (HELDOUT_OPT_IN only) lets that model's rows of its one attack mode
+    through; any other mode of it, any other held-out model and OSMI are still refused."""
+    if allow_heldout_model is not None and allow_heldout_model not in HELDOUT_OPT_IN:
+        raise ValueError(f"no held-out opt-in for {allow_heldout_model!r} "
+                         f"(only {sorted(HELDOUT_OPT_IN)})")
     bad_model = rows["model"].isin(FORBIDDEN_MODELS)
     if "heldout_model" in rows:
         bad_model |= rows["heldout_model"].fillna(False).astype(bool)
+    if allow_heldout_model is not None:
+        bad_model &= ~(rows["model"].eq(allow_heldout_model)
+                       & rows["attack_mode"].eq(HELDOUT_OPT_IN[allow_heldout_model]))
     bad_source = rows["item_id"].map(source_of).isin(FORBIDDEN_SOURCES)
     if "split" in rows:
         bad_source |= rows["split"].eq("heldout_survey")
@@ -130,15 +141,17 @@ def _bank_of_run(rows: pd.DataFrame) -> pd.Series:
     return sources.map(lambda s: "+".join(sorted(s)))
 
 
-def join_ai_sessions(rows: pd.DataFrame, allow_heldout: bool = False) -> CompositeJoin:
+def join_ai_sessions(rows: pd.DataFrame, allow_heldout: bool = False,
+                     allow_heldout_model: str | None = None) -> CompositeJoin:
     """Join AI rows across banks into composite sessions (see the module doc). Held-out rows are
-    refused unless `allow_heldout` (the final evaluation only)."""
+    refused unless `allow_heldout` (the final evaluation only), except the narrow
+    `allow_heldout_model` opt-in of check_allowed."""
     if rows.empty:
         raise ValueError("no AI rows to join")
     if not rows["respondent_kind"].eq("ai").all():
         raise ValueError("join_ai_sessions takes AI rows only")
     if not allow_heldout:
-        check_allowed(rows)
+        check_allowed(rows, allow_heldout_model)
     rows = add_attacker_variant(rows)
     rows["sample"] = [
         sample_index(s, r, m)

@@ -1,0 +1,14 @@
+{
+  "_note": "TEST ITEMS for the Qualtrics prototype (mentor request 6). Handwritten, not from any dataset or the pilot bank; copies of four stub questions in server/stub_items.json. Two quiz questions can carry a decoy and one survey question a canary.",
+  "items": [
+    {"item_id": "handwritten:qt1", "source": "handwritten", "assessment_type": "quiz", "item_type": "mcq", "stem": "Which planet is closest to the Sun?", "options": ["Venus", "Mercury", "Earth", "Mars"], "correct_option": 1, "eligible_mechanisms": ["decoy"]},
+    {"item_id": "handwritten:qt2", "source": "handwritten", "assessment_type": "quiz", "item_type": "mcq", "stem": "What is 7 x 8?", "options": ["54", "56", "64", "48"], "correct_option": 1, "eligible_mechanisms": ["decoy"]},
+    {"item_id": "handwritten:qt3", "source": "handwritten", "assessment_type": "survey", "item_type": "open_text", "stem": "In a sentence or two, what do you like most about your job?", "eligible_mechanisms": ["canary"]},
+    {"item_id": "handwritten:qt4", "source": "handwritten", "assessment_type": "survey", "item_type": "likert", "stem": "I enjoy working in teams.", "options": ["Strongly disagree", "Disagree", "Neutral", "Agree", "Strongly agree"], "eligible_mechanisms": ["opinion_trap"]}
+  ],
+  "assessments": [
+    {"assessment_id": "qualtrics-test-quiz", "title": "Qualtrics test, part 1", "assessment_type": "quiz", "item_ids": ["handwritten:qt1", "handwritten:qt2"]},
+    {"assessment_id": "qualtrics-test-survey", "title": "Qualtrics test, part 2", "assessment_type": "survey", "item_ids": ["handwritten:qt3", "handwritten:qt4"]}
+  ],
+  "flow": {"title": "Qualtrics test", "parts": ["qualtrics-test-quiz", "qualtrics-test-survey"]}
+}

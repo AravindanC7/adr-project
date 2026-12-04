@@ -45,3 +45,7 @@ results/human_rates/
 
 # demo browser-agent recording (scripts/demo_agent_recording.py): team Drive only, never in git
 results/demo/
+# Qualtrics prototype test sessions (server/qualtrics.py): test data only, never in git
+qualtrics_test_data/
+# live demo sessions and presenter key (scripts/run_demo.*): never in git
+demo_data/
