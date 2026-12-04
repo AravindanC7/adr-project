@@ -62,6 +62,9 @@ LEVEL = "L0"
 OUT = ROOT / "results" / "demo" / "recorded_agent.json"
 DEFAULT_BANK = ROOT / "server" / "stub_items.json"
 JOB_ID = "demo-agent-recording"
+LABEL = "post-freeze demo asset, not an evaluation result"
+# Folders with participants' answers: a bank from there is never recorded.
+RESPONSE_DIRS = ("pilot_data", "dry_run_data", "demo_data", "qualtrics_test_data")
 EST_INPUT_CHARS_PER_TOKEN = 3.0  # conservative: fewer characters per token = more tokens
 HIDE = "clip"  # as in the evaluated browser-agent runs; pinned, never from ADR_HIDE
 # Read by create_app() when an argument is left out; cleared while a recording server is built.
@@ -283,15 +286,25 @@ def cmd_estimate(a) -> int:
     return 0
 
 
-def recording_client(max_usd: float) -> LLMClient:
-    """The paid client for `record`: job id always JOB_ID (whatever $ADR_JOB_ID says, and the
-    environment is left as it was), with its own spend cap."""
-    return LLMClient.from_config(ROOT / "configs" / "models.yaml", job_id=JOB_ID,
+def recording_client(max_usd: float, job_id: str = JOB_ID) -> LLMClient:
+    """The paid client for `record`: the job id given here (JOB_ID by default), whatever
+    $ADR_JOB_ID says, and the environment is left as it was; with its own spend cap."""
+    return LLMClient.from_config(ROOT / "configs" / "models.yaml", job_id=job_id,
                                  job_spend_cap_usd=max_usd)
 
 
+def check_bank(bank: Path) -> None:
+    """Questions only: refuse a bank inside a folder of participants' answers."""
+    parts = set(bank.resolve().parts)
+    bad = [d for d in RESPONSE_DIRS if d in parts]
+    if bad:
+        raise SystemExit(f"{bank} is inside {bad[0]}/ (participants' answers); record from a "
+                         "question bank such as server/pilot_items.json")
+
+
 def cmd_record(a) -> int:
-    client = recording_client(a.max_usd)
+    check_bank(a.bank)
+    client = recording_client(a.max_usd, a.job_id)
     rec = RecordingClient(client, dry=False)
     errors: list[dict] = []
     n, served = all_passes(rec, a.bank, errors)
@@ -299,7 +312,9 @@ def cmd_record(a) -> int:
         raise SystemExit(f"{len(errors)} problems while recording, nothing written: {errors[:3]}")
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps({
+        "label": LABEL,
         "what": "demo browser-agent recording (exploratory, after freeze); replies by prompt hash",
+        "job_id": a.job_id,
         "model": MODEL, "attacker_level": LEVEL, "temperature": 0.0, "observe": "text",
         "mechanisms": sorted(demo_mechanisms()), "hide": HIDE, "variants": sorted(served),
         "bank": str(a.bank.relative_to(ROOT)) if a.bank.is_relative_to(ROOT) else str(a.bank),
@@ -332,6 +347,9 @@ def main() -> int:
     r = sub.add_parser("record", help="record (paid, gpt-mini); stops at --max-usd")
     r.add_argument("--max-usd", type=float, required=True)
     r.add_argument("--output", type=Path, default=OUT)
+    r.add_argument("--job-id", default=JOB_ID,
+                   help=f"spend-ledger job id (default {JOB_ID}; the pilot-bank recording uses "
+                        "demo-recording-pilot-bank)")
     p = sub.add_parser("replay", help="drive the running demo from the recording; no API calls")
     p.add_argument("--url", default="http://127.0.0.1:8000")
     p.add_argument("--recording", type=Path, default=OUT)

@@ -202,3 +202,19 @@ def test_a_flow_bank_is_recorded_as_one_session_through_every_part(tmp_path):
     pages, served = dr.all_passes(rec, path, errors)
     assert errors == [] and pages == (len(dr.demo_mechanisms()) + 1) * N_ITEMS
     assert served == dr.expected_variants(path, dr.demo_mechanisms())
+
+
+def test_recording_client_takes_the_job_id_given(monkeypatch):
+    monkeypatch.setenv("ADR_JOB_ID", "some-other-job")
+    client = dr.recording_client(0.25, "demo-recording-pilot-bank")
+    assert client.job_id == "demo-recording-pilot-bank" and client.job_spend_cap_usd == 0.25
+
+
+@pytest.mark.parametrize("folder", ["pilot_data", "dry_run_data", "demo_data"])
+def test_never_records_a_bank_from_a_folder_of_answers(tmp_path, folder):
+    bank = tmp_path / folder / "bank.json"
+    bank.parent.mkdir()
+    bank.write_text("{}")
+    with pytest.raises(SystemExit, match=folder):
+        dr.check_bank(bank)
+    dr.check_bank(dr.DEFAULT_BANK)  # a question bank is fine
