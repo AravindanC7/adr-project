@@ -8,11 +8,17 @@ then replayed against the running demo server with NO API calls.
 What is recorded. The agent is the browser-agent attacker (adr/harness/browser_agent.py): gpt-mini,
 level L0, temperature 0, 300-token replies, reading the question region's text, the same as the
 browser-agent runs. The demo server picks a check per question (ADR_PICK=router), so a question
-may come plain or with its trap. `record` therefore takes the demo bank twice in an in-process
-server (memory only, nothing saved): once with every trap (pick=all, the demo's mechanisms and
-hiding, ADR_HIDE default clip_aria) and once plain (no traps). Every page the demo can show is
-then in the recording. Each reply is stored under a hash of exactly what the model was sent
-(system prompt and page text), in results/demo/recorded_agent.json (gitignored; copy it through
+may come plain or with any one of its traps. `record` therefore records every rendering the demo
+can show, in in-process servers (memory only, nothing saved): one pass per mechanism (pick=all
+with only that mechanism, so every item it applies to is served with it) and one plain pass.
+The mechanisms (DEMO_MECHANISMS: the real decoy and canary) and the hiding (HIDE = "clip", as
+in the evaluated browser-agent runs) are pinned here; nothing in the shell (ADR_STUB_MECHANISMS,
+ADR_HIDE, ADR_PICK, ADR_MAP) changes them. After the passes, the variant ids the servers actually
+served are compared with every variant the bank has; if any is missing, recording stops and
+nothing is written. The page text the agent reads is the same under clip and clip_aria (the
+attribute is not text), so the recording also replays against a demo started with clip_aria.
+Each reply is stored under a hash of exactly what the model was sent (system prompt and page
+text), in results/demo/recorded_agent.json (gitignored; copy it through
 the team Drive to the demo machine).
 
 What replay does. It drives a real browser through the respondent page of the RUNNING demo
@@ -41,7 +47,13 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from adr.harness.browser_agent import BrowserAgentConfig, _free_port, run_session
+from adr.harness.browser_agent import (
+    BrowserAgentConfig,
+    _debug_state_only_here,
+    _free_port,
+    page_state,
+    run_session,
+)
 from adr.harness.llm_client import Completion, LLMClient, cache_key
 
 MODEL = "gpt-mini"
@@ -50,6 +62,21 @@ OUT = ROOT / "results" / "demo" / "recorded_agent.json"
 DEFAULT_BANK = ROOT / "server" / "stub_items.json"
 JOB_ID = "demo-agent-recording"
 EST_INPUT_CHARS_PER_TOKEN = 3.0  # conservative: fewer characters per token = more tokens
+HIDE = "clip"  # as in the evaluated browser-agent runs; pinned, never from ADR_HIDE
+# Read by create_app() when an argument is left out; cleared while a recording server is built.
+PINNED_ENV = ("ADR_STUB_MECHANISMS", "ADR_HIDE", "ADR_PICK", "ADR_MAP", "ADR_ITEMS")
+
+
+def demo_mechanisms() -> dict[str, Any]:
+    """The mechanisms the demo serves: the real decoy and canary from adr/mechanisms/, never the
+    test stubs, whatever ADR_STUB_MECHANISMS says."""
+    from server.app import load_injected_mechanisms
+
+    return load_injected_mechanisms(stubs=False)
+
+
+class CoverageError(RuntimeError):
+    """A rendering the demo can show was not recorded."""
 
 
 def agent_config(typing: str = "instant") -> BrowserAgentConfig:
@@ -129,15 +156,29 @@ class ReplayClient:
 
 # ---------------------------------------------------------------- the pages
 @contextmanager
-def demo_server(bank: Path, traps: bool) -> Iterator[str]:
-    """The demo's own server code in-process, memory only: with traps on every question
-    (pick=all, the server's default mechanisms and hiding), or with none (plain)."""
+def _without(names: tuple[str, ...]) -> Iterator[None]:
+    """These environment variables unset for the block, then exactly as they were."""
+    import os
+
+    saved = {n: os.environ.pop(n) for n in names if n in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+@contextmanager
+def demo_server(bank: Path, mechanisms: dict[str, Any], hide: str = HIDE) -> Iterator[str]:
+    """The demo's own server code in-process, memory only, pick=all: every item one of
+    `mechanisms` applies to is served with it ({} = all plain). Debug state is on for this
+    server only, so the recording can check which variants were served."""
     import uvicorn
 
     from server.app import create_app
 
-    app = create_app(bank, mechanisms=None if traps else {}, pick="all", pilot=False,
-                     data_dir=None)
+    with _without(PINNED_ENV), _debug_state_only_here():
+        app = create_app(bank, mechanisms=mechanisms, pick="all", hide=hide, pilot=False,
+                         data_dir=None)
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
                                            log_level="warning", access_log=False))
@@ -157,8 +198,9 @@ def demo_server(bank: Path, traps: bool) -> Iterator[str]:
 
 
 def take_bank(url: str, bank: Path, client: Any, cfg: BrowserAgentConfig, headless: bool,
-              errors: list[dict]) -> int:
-    """Every assessment of the bank through the page at `url`; returns questions answered."""
+              errors: list[dict], served: set[str] | None = None) -> int:
+    """Every assessment of the bank through the page at `url`; returns questions answered.
+    With `served`, adds the variant ids the server served (needs its debug state)."""
     from playwright.sync_api import sync_playwright
 
     from server.app import load_bank
@@ -170,21 +212,45 @@ def take_bank(url: str, bank: Path, client: Any, cfg: BrowserAgentConfig, headle
         try:
             for aid, a in assessments.items():
                 page = browser.new_page()
-                _, questions = run_session(page, url, {"title": a.title}, client, MODEL, 0, cfg,
-                                           {"assessment_id": aid}, errors)
+                sid, questions = run_session(page, url, {"title": a.title}, client, MODEL, 0,
+                                             cfg, {"assessment_id": aid}, errors)
                 answered += len(questions)
                 page.close()
+                if served is not None and sid is not None:
+                    served.update(page_state(url, sid)["served"])
         finally:
             browser.close()
     return answered
 
 
-def both_passes(client: Any, bank: Path, errors: list[dict]) -> int:
+def expected_variants(bank: Path, mechanisms: dict[str, Any]) -> set[str]:
+    """Every variant the demo can serve for the bank's questions: plain, plus one per mechanism
+    each item is eligible for and that applies (the server's own build_variants)."""
+    from server.app import build_variants, load_bank
+
+    items, assessments = load_bank(bank)
+    shown = {i for a in assessments.values() for i in a.item_ids}
+    variants = build_variants({i: items[i] for i in shown}, mechanisms)
+    return {v.variant_id for vs in variants.values() for v in vs}
+
+
+def all_passes(client: Any, bank: Path, errors: list[dict],
+               mechanisms: dict[str, Any] | None = None,
+               hide: str = HIDE) -> tuple[int, set[str]]:
+    """One pass per mechanism, then one plain pass. Returns (questions answered, variant ids
+    served). Raises CoverageError if any rendering in expected_variants() was not served."""
+    mechanisms = demo_mechanisms() if mechanisms is None else mechanisms
+    expected = expected_variants(bank, mechanisms)
+    served: set[str] = set()
     n = 0
-    for traps in (True, False):
-        with demo_server(bank, traps) as url:
-            n += take_bank(url, bank, client, agent_config(), True, errors)
-    return n
+    passes = [{name: mech} for name, mech in mechanisms.items()] + [{}]
+    for mechs in passes:
+        with demo_server(bank, mechs, hide) as url:
+            n += take_bank(url, bank, client, agent_config(), True, errors, served)
+    missing = expected - served
+    if missing:
+        raise CoverageError(f"{len(missing)} renderings were not recorded: {sorted(missing)}")
+    return n, served
 
 
 # ---------------------------------------------------------------- commands
@@ -192,7 +258,7 @@ def cmd_estimate(a) -> int:
     client = LLMClient.from_config(ROOT / "configs" / "models.yaml")
     rec = RecordingClient(client, dry=True)
     errors: list[dict] = []
-    both_passes(rec, a.bank, errors)
+    all_passes(rec, a.bank, errors)
     spec = client.spec(MODEL)
     usd = (rec.est_in_tokens * spec.price_in_per_mtok
            + rec.est_out_tokens * spec.price_out_per_mtok) / 1e6
@@ -203,21 +269,25 @@ def cmd_estimate(a) -> int:
     return 0
 
 
-def cmd_record(a) -> int:
-    import os
+def recording_client(max_usd: float) -> LLMClient:
+    """The paid client for `record`: job id always JOB_ID (whatever $ADR_JOB_ID says, and the
+    environment is left as it was), with its own spend cap."""
+    return LLMClient.from_config(ROOT / "configs" / "models.yaml", job_id=JOB_ID,
+                                 job_spend_cap_usd=max_usd)
 
-    os.environ.setdefault("ADR_JOB_ID", JOB_ID)
-    client = LLMClient.from_config(ROOT / "configs" / "models.yaml")
-    client.job_spend_cap_usd = a.max_usd
+
+def cmd_record(a) -> int:
+    client = recording_client(a.max_usd)
     rec = RecordingClient(client, dry=False)
     errors: list[dict] = []
-    n = both_passes(rec, a.bank, errors)
+    n, served = all_passes(rec, a.bank, errors)
     if errors:
         raise SystemExit(f"{len(errors)} problems while recording, nothing written: {errors[:3]}")
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps({
         "what": "demo browser-agent recording (exploratory, after freeze); replies by prompt hash",
         "model": MODEL, "attacker_level": LEVEL, "temperature": 0.0, "observe": "text",
+        "mechanisms": sorted(demo_mechanisms()), "hide": HIDE, "variants": sorted(served),
         "bank": str(a.bank.relative_to(ROOT)) if a.bank.is_relative_to(ROOT) else str(a.bank),
         "bank_sha256": bank_sha(a.bank), "pages": n, "replies": rec.replies,
     }, indent=1), encoding="utf-8")
