@@ -1,6 +1,9 @@
 """Live demo mode (ADR_DEMO=1, mentor request 3): presenter API, key, reset, and the demo folder.
 The map is the SYNTHETIC demo map: invented numbers, tests only."""
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -326,4 +329,50 @@ def test_demo_scripts_prefer_explicit_then_frozen_then_synthetic(name, explicit)
     assert text.index(explicit) < text.index("frozen refit map") < text.index("SYNTHETIC fallback")
     assert frozen < synthetic < text.index("make_demo_map.py --output")
     assert "make_demo_map.py --output" in text.split("SYNTHETIC fallback", 1)[1]
+    assert text.count("make_demo_map.py") == 1  # the synthetic map is only built in the fallback
     assert any(f"Map: ${m} (${c})" in text for m, c in [("ADR_MAP", "MAP_CHOICE"), ("Map", "mapChoice")])
+
+
+def _shell(name):
+    """The shell that runs this launcher, or None. On Windows, skip System32's bash (WSL)."""
+    names = ["bash"] if name.endswith(".sh") else ["pwsh", "powershell"]
+    for n in names:
+        found = shutil.which(n)
+        if found and not (n == "bash" and "system32" in found.lower()):
+            return found
+    if name.endswith(".ps1") and os.name == "nt":
+        ps = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell",
+                  "v1.0", "powershell.exe")
+        if ps.exists():
+            return str(ps)
+    return None
+
+
+def _run_launcher(name, missing, via_env):
+    shell = _shell(name)
+    if shell is None:
+        pytest.skip(f"no shell to run {name}")
+    script = str(SCRIPTS / name)
+    env = {k: v for k, v in os.environ.items() if k not in ("ADR_MAP", "ADR_DEMO_KEY")}
+    if name.endswith(".sh"):
+        cmd = [shell, script]
+        if via_env:
+            env["ADR_MAP"] = missing.as_posix()
+        else:
+            cmd += ["--map", missing.as_posix()]
+    else:
+        cmd = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Map", str(missing)]
+    return subprocess.run(cmd, check=False, env=env, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("name,via_env", [("run_demo.sh", False), ("run_demo.sh", True),
+                                          ("run_demo.ps1", False)])
+def test_demo_scripts_refuse_a_missing_explicit_map(tmp_path, name, via_env):
+    """#68 review: a map given explicitly that does not exist stops the launcher. It must not
+    build synthetic numbers under the name given, and must not start the server."""
+    missing = tmp_path / "real_map_not_built.json"
+    run = _run_launcher(name, missing, via_env)
+    assert run.returncode != 0
+    assert "Map file not found" in run.stderr
+    assert not missing.exists()
+    assert "Presenter panel" not in run.stdout

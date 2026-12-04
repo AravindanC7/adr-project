@@ -6,7 +6,8 @@
 #
 # Map, when -Map is not given: results\failure_map\demo_frozen.json (the map refit on training
 # data with the frozen procedure, scripts\make_demo_frozen_map.py) if it exists, otherwise the
-# SYNTHETIC demo map results\failure_map\demo_synthetic.json, built if missing. -Map always wins.
+# SYNTHETIC demo map results\failure_map\demo_synthetic.json, built if missing. -Map always wins
+# and must exist: a missing -Map file stops the script.
 #
 # Sessions go to demo_data\ only. Never run this next to the pilot.
 
@@ -30,6 +31,11 @@ if ($Reset) {
 $frozenMap = "results\failure_map\demo_frozen.json"
 $syntheticMap = "results\failure_map\demo_synthetic.json"
 if ($Map) {
+    # A map given explicitly must exist: never build synthetic numbers under the name given.
+    if (-not (Test-Path -LiteralPath $Map -PathType Leaf)) {
+        [Console]::Error.WriteLine("Map file not found: $Map (given explicitly; not building a synthetic map in its place)")
+        exit 2
+    }
     $mapChoice = "given explicitly"
 } elseif (Test-Path $frozenMap) {
     $Map = $frozenMap

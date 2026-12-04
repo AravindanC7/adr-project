@@ -2,7 +2,8 @@
 # Live demo (mentor request 3, docs/demo.md): the respondent page plus the presenter panel.
 #
 #   scripts/run_demo.sh                 start the demo server on 127.0.0.1:8000
-#   scripts/run_demo.sh --map FILE      the same with this map (an explicit map always wins)
+#   scripts/run_demo.sh --map FILE      the same with this map (an explicit map always wins and
+#                                       must exist; a missing one stops the script)
 #   scripts/run_demo.sh reset           clear every demo session (same as the panel's button)
 #
 # Map, when none is given (--map or ADR_MAP): results/failure_map/demo_frozen.json (the map refit
@@ -34,6 +35,11 @@ fi
 FROZEN_MAP=results/failure_map/demo_frozen.json
 SYNTHETIC_MAP=results/failure_map/demo_synthetic.json
 if [ -n "${ADR_MAP:-}" ]; then
+  # A map given explicitly must exist: never build synthetic numbers under the name given.
+  if [ ! -f "$ADR_MAP" ]; then
+    echo "Map file not found: $ADR_MAP (given explicitly; not building a synthetic map in its place)" >&2
+    exit 2
+  fi
   MAP_CHOICE="given explicitly"
 elif [ -f "$FROZEN_MAP" ]; then
   ADR_MAP="$FROZEN_MAP"

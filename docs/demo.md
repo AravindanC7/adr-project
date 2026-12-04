@@ -43,7 +43,8 @@ By default the demo uses the stub questions and picks the map in this order:
 The script prints which map it chose, e.g. "Map: ... (frozen refit map ...)" or "Map: ...
 (SYNTHETIC fallback ...)". A map given explicitly always wins:
 `.\scripts\run_demo.ps1 -Map <map file> -Items <bank file>` (`scripts/run_demo.sh --map <map file>`,
-or `ADR_MAP=<map file>`).
+or `ADR_MAP=<map file>`). A map given explicitly must exist: if the file is missing, the script
+stops with "Map file not found" instead of building a synthetic map under that name.
 
 To build the frozen refit map, once Arav's PR #71 is merged:
 `python scripts/make_demo_frozen_map.py` (writes `results/failure_map/demo_frozen.json`, no model
