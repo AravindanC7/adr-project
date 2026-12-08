@@ -4,7 +4,6 @@ CSE 576 (Fall 2026), Project #7. A router that picks, question by question, whic
 to run next, and pauses a session for human review once the evidence is strong enough.
 
 **Start with [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)**: scope, contracts, the 56-step workflow, and who owns what.
-Live timeline: https://claude.ai/artifact/CoAhT5HJsBkLfWZbdZKFVz
 
 ## Setup
 
