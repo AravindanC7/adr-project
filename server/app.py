@@ -67,6 +67,15 @@ Settings (environment variables):
                           (ADR_DEMO_DATA_DIR, default demo_data/), never ADR_DATA_DIR, and the
                           server refuses a folder inside pilot_data/ or dry_run_data/. Refused
                           with ADR_PILOT=1. The respondent page is the same as ever.
+  ADR_DEMO_ROUTER_RUN=<results/real-router/<run_id>>
+                          Demo only (needs ADR_DEMO=1; off by default): route with the frozen
+                          calibrated router of that stored run instead of the nominal Wald
+                          thresholds. The config is read from the run's config.yaml
+                          (router_deploy_config[ADR_DEMO_THRESHOLD]) and must match the router row
+                          of its thresholds.csv exactly; nothing is typed by hand. A_0.05 by
+                          default (ADR_DEMO_THRESHOLD=A_0.05 | A_0.01). Held-out / final runs
+                          are refused, and so is a run calibrated with any mechanism this server
+                          doesn't score (today: opinion_trap and style), which names them.
 
 The map's version and file hash stay on the server: in each session's record (_Session.fmap)
 and, when saving, in the saved start record. The page looks the same whatever the status.
@@ -114,7 +123,7 @@ from adr.contracts import (
 from adr.harness.copy_paste import plain_variant
 from adr.harness.registry import get_mechanism
 from adr.mechanisms.behaviour import MECHANISM as BEHAVIOUR
-from adr.router.core import SPRTRouter
+from adr.router.core import RouterConfig, SPRTRouter
 from adr.router.map_guard import load_router_map
 from server.store import SessionStore
 
@@ -277,6 +286,67 @@ def load_failure_map(path: str | Path, pilot: bool = False) -> tuple[FailureMap,
     return fmap, info
 
 
+FROZEN_THRESHOLDS = ("A_0.05", "A_0.01")
+
+
+def load_frozen_router_config(
+    run_dir: str | Path, threshold: str = "A_0.05"
+) -> tuple[RouterConfig, dict[str, Any]]:
+    """The calibrated router of a stored real-router run (scripts/run_real_router.py), as it was
+    evaluated: config.yaml's router_deploy_config[threshold] (the pause line A, with the cap and
+    the escalation point held at their nominal values in nats, B and the clearing rules as
+    calibrated), checked against the router row of thresholds.csv. Fields added to RouterConfig
+    after the run keep their defaults, which are the behaviour the run had.
+
+    Raises ValueError if the run is missing, held-out or final, or the two files disagree."""
+    import csv
+
+    import yaml
+
+    run = Path(run_dir)
+    where = f"ADR_DEMO_ROUTER_RUN={run}"
+    if threshold not in FROZEN_THRESHOLDS:
+        raise ValueError(f"ADR_DEMO_THRESHOLD must be one of {FROZEN_THRESHOLDS}, got {threshold!r}")
+    cfg_path, thr_path = run / "config.yaml", run / "thresholds.csv"
+    if not cfg_path.is_file() or not thr_path.is_file():
+        raise ValueError(f"{where}: needs config.yaml and thresholds.csv from the stored run")
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    run_id = str(cfg.get("run_id", ""))
+    if cfg.get("final") or any(m in run_id.lower() for m in HELDOUT_MARKERS):
+        raise ValueError(f"{where}: run {run_id!r} is a held-out / final evaluation; the demo "
+                         "uses the calibration run's thresholds only")
+    deploy = (cfg.get("router_deploy_config") or {}).get(threshold)
+    if not deploy:
+        raise ValueError(f"{where}: config.yaml has no router_deploy_config[{threshold!r}]")
+    with thr_path.open(newline="", encoding="utf-8") as f:
+        rows = [r for r in csv.DictReader(f)
+                if r["policy"] == "router" and r["threshold"] == threshold]
+    if len(rows) != 1:
+        raise ValueError(f"{where}: thresholds.csv needs one router row for {threshold}")
+    stored_a = float(rows[0]["A"])
+    if deploy.get("upper") is None or float(deploy["upper"]) != stored_a:
+        raise ValueError(f"{where}: config.yaml's {threshold} pause line {deploy.get('upper')!r} "
+                         f"is not thresholds.csv's {stored_a!r}")
+    if float((cfg.get("router_thresholds") or {}).get(threshold, stored_a)) != stored_a:
+        raise ValueError(f"{where}: router_thresholds[{threshold}] disagrees with thresholds.csv")
+    known = set(RouterConfig.__dataclass_fields__)
+    unknown = set(deploy) - known
+    if unknown:
+        raise ValueError(f"{where}: router_deploy_config has fields this code doesn't know: "
+                         f"{sorted(unknown)}")
+    deploy = dict(deploy)
+    if deploy.get("mech_group_caps"):
+        deploy["mech_group_caps"] = {k: tuple(v) for k, v in deploy["mech_group_caps"].items()}
+    used = cfg.get("mechanisms")
+    if not isinstance(used, list) or not used:
+        raise ValueError(f"{where}: config.yaml doesn't list the mechanisms the run calibrated "
+                         "with ('mechanisms'), so the server can't check it scores them all")
+    info = {"run_id": run_id, "threshold": threshold, "A": stored_a,
+            "mechanisms": sorted(str(m) for m in used),
+            "sha256": hashlib.sha256(cfg_path.read_bytes() + thr_path.read_bytes()).hexdigest()[:12]}
+    return RouterConfig(**deploy), info
+
+
 def check_answer(item: Item, answer: Any) -> None:
     """Raise ValueError unless `answer` fits the item type (option index, ranking, number, text)."""
     n = len(item.options or [])
@@ -396,6 +466,8 @@ def create_app(
     data_dir: str | Path | None | _Unset = _FROM_ENV,
     map_path: str | Path | None = None,
     demo: bool | None = None,
+    router_run: str | Path | None = None,
+    router_threshold: str | None = None,
     demo_key: str | None = None,
 ) -> FastAPI:
     """Arguments left out come from the environment (ADR_*). Saving is the exception:
@@ -453,7 +525,28 @@ def create_app(
 
     variants = build_variants(items, mechanisms)
     by_variant = {v.variant_id: v for vs in variants.values() for v in vs}
-    router = SPRTRouter(items, variants, fmap)
+    if router_run is None:
+        router_run = os.environ.get("ADR_DEMO_ROUTER_RUN") or None
+    if router_run is not None:
+        if not demo:
+            raise ValueError("ADR_DEMO_ROUTER_RUN is a demo setting: it needs ADR_DEMO=1")
+        router_config, router_info = load_frozen_router_config(
+            router_run, router_threshold or os.environ.get("ADR_DEMO_THRESHOLD", "A_0.05"))
+        # The thresholds were calibrated with every one of the run's mechanisms giving evidence.
+        # A server that scores fewer would pause honest people far more often than calibrated.
+        scored = set(mechanisms) | {BEHAVIOUR.name}
+        missing = sorted(set(router_info["mechanisms"]) - scored)
+        if missing:
+            raise ValueError(
+                f"ADR_DEMO_ROUTER_RUN={router_run}: run {router_info['run_id']!r} was calibrated "
+                f"with {router_info['mechanisms']}, but this server doesn't score {missing}. "
+                "Its thresholds would over-pause honest respondents here; leave the setting off "
+                "until the live server scores every one of them.")
+        log.info("ADR_DEMO: frozen router %s at %s (A=%r)", router_info["run_id"],
+                 router_info["threshold"], router_info["A"])
+    else:
+        router_config, router_info = RouterConfig(), None
+    router = SPRTRouter(items, variants, fmap, router_config)
     sessions: dict[str, _Session] = {}
 
     app = FastAPI(title="Survey server", docs_url=None, redoc_url=None, openapi_url=None)
@@ -674,7 +767,8 @@ def create_app(
 
     if demo:
         _add_presenter(app, sessions, store, router, items, map_info,
-                       demo_key or os.environ.get("ADR_DEMO_KEY") or secrets.token_urlsafe(9))
+                       demo_key or os.environ.get("ADR_DEMO_KEY") or secrets.token_urlsafe(9),
+                       router_info)
 
     # Last, so the API routes above take precedence over static files.
     app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
@@ -704,6 +798,7 @@ def _add_presenter(
     items: dict[str, Item],
     map_info: dict[str, Any],
     key: str,
+    router_info: dict[str, Any] | None = None,
 ) -> None:
     """The presenter panel's API (ADR_DEMO=1 only). Everything here is what the respondent page
     must never see, so every call needs the presenter key in the X-Presenter-Key header."""
@@ -747,10 +842,17 @@ def _add_presenter(
     def presenter_sessions(x_presenter_key: str | None = Header(None)) -> dict[str, Any]:
         check_key(x_presenter_key)
         newest = sorted(sessions.values(), key=lambda s: -s.started_at)
+        # The escalate line only means something below the pause line: the pause is checked
+        # first, so at or above it (the frozen router: escalate 2.277, pause 0.008 or 0.951)
+        # escalation can't happen and the panel shows it as n/a (None).
+        escalate = router.cfg.escalate_frac * router.A
         return {
             "map": {"version": map_info["version"], "sha256": map_info["sha256"]},
             "thresholds": {"review": round(router.A, 3), "clear": round(router.B, 3),
-                           "escalate": round(router.cfg.escalate_frac * router.A, 3)},
+                           "escalate": round(escalate, 3) if escalate < router.A else None},
+            # Which pause line: the frozen calibrated router of a stored run, or nominal Wald.
+            "router": {**(router_info or {"threshold": "nominal Wald A"}),
+                       "A": router.A, "B": router.B, "cap": router.mech_cap},
             "sessions": [summary(s) for s in newest],
         }
 
