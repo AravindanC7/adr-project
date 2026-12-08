@@ -11,7 +11,8 @@
  *      fields whose names start with __js_, set with setJSEmbeddedData.)
  *   2. Asks the server for the open question and draws it in this Qualtrics question.
  *   3. Hides Qualtrics' Next button and shows its own. Pressing it sends the answer to the
- *      server first, then moves Qualtrics on to the next page.
+ *      server first, then shows and clicks Qualtrics' Next. If either step fails, Qualtrics'
+ *      Next stays visible with a short note, so a respondent is never stuck.
  * The answer itself goes only to our server; Qualtrics keeps only the token.
  * Preview also runs the survey in a hidden mobile frame; this script does nothing there, so
  * one preview starts one session.
@@ -174,8 +175,22 @@ Qualtrics.SurveyEngine.addOnload(function () {
 
     nextBtn.addEventListener("click", function () {
       nextBtn.setDisabled(true);
-      send().then(function () { q.clickNextButton(); }).catch(function () {
-        message("Your answer could not be sent. Please tell the study team.");
+      var sending;
+      try { sending = send(); } catch (e) { sending = Promise.reject(e); }
+      sending.then(function () {
+        // The answer is saved. Show Qualtrics' own Next before clicking it: it was hidden on
+        // load, and a hidden Next may not be clickable (live test, Dec 8: the answer was saved
+        // but the page never moved on, so our button stayed disabled).
+        q.showNextButton();
+        try { q.clickNextButton(); } catch (e) { /* the fallback below covers it */ }
+        // Fail safe: if the page is still here, leave Qualtrics' Next showing so nobody is stuck.
+        setTimeout(function () {
+          if (nextBtn.isConnected) message("Your answer was saved. Please press Next.");
+        }, 3000);
+      }).catch(function () {
+        // Fail safe: the server call failed, so show Qualtrics' Next (message() does) and the
+        // respondent can still go on.
+        message("Your answer could not be sent. Please tell the study team, then press Next.");
       });
     });
   }
