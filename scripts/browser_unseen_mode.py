@@ -16,6 +16,18 @@ replay  the frozen router (tag freeze-2026-11-26d's settings, map, checks and th
         Also writes the fully refused sessions per group (absent_sessions.json).
 
 --fake   offline: the runner's fake model, run ids prefixed "dry-", the fake LLM cache.
+
+attack --topup-a11y   the claude-haiku a11y top-up (plan amendment 7) and nothing else: the
+        three runs the first claude-haiku job left (L0-a11y quiz-mmlu-200, which resumes from
+        the cache, and L2-a11y quiz-arc-200 and quiz-mmlu-200), under its own job id
+        (ADR_JOB_ID=ba-unseen-mode-claude-haiku-a11y-topup) and cap (ADR_JOB_SPEND_CAP_USD=6.50,
+        the job's total, the $0.81 it spent on 2026-12-07 included: the client counts every
+        ledger line tagged with the job id). Any other model, group, bank or job id is refused.
+        Without the flag that job id is refused as before.
+topup-watch   read-only: this job's spend, and the paid calls of the resumed L0-a11y
+        quiz-mmlu-200 run per sample since a start time. Samples 0-8 were answered by the first
+        job and should come from the cache; it exits 1 when sample 0 (the first resumed session)
+        has more paid calls than TOPUP["max_paid_first_resumed"].
 Reads the freeze manifest (results/freeze-2026-11-26d/freeze_manifest.json) for the training
 files, the pilot and the low-effort list. Paid runs need ADR_JOB_ID and ADR_JOB_SPEND_CAP_USD.
 """
@@ -139,11 +151,50 @@ def done_already(rid: str, samples: int) -> bool:
             and has_sessions(rid, samples) and check_run(rid)[0])
 
 
+# The claude-haiku a11y top-up (plan amendments 6 and 7): the only runs --topup-a11y may start.
+TOPUP = {
+    "model": "claude-haiku",
+    "job": "ba-unseen-mode-claude-haiku-a11y-topup",
+    "cap_usd": "6.50",  # the job's total, the $0.81 already spent included
+    "runs": (("L0-a11y", "quiz-mmlu-200"), ("L2-a11y", "quiz-arc-200"),
+             ("L2-a11y", "quiz-mmlu-200")),
+    # L0-a11y quiz-mmlu-200: samples 0-8 were answered by the first job (1,800 questions) and
+    # should be served from the cache; 20 paid calls is 10% of one 200-question session
+    "resumed_samples": tuple(range(9)),
+    "max_paid_first_resumed": 20,
+}
+
+
+def topup_refusal(a) -> str | None:
+    """Why --topup-a11y must not run as asked (None: it may). Checks the model, the groups and
+    banks asked for, the job id and the cap; the run set is TOPUP["runs"] and nothing else."""
+    if a.model != TOPUP["model"]:
+        return f"--topup-a11y is for {TOPUP['model']} only, not {a.model}"
+    if a.fake:
+        return "--topup-a11y has no fake mode"
+    allowed_groups = {g for g, _ in TOPUP["runs"]}
+    allowed_banks = {b for _, b in TOPUP["runs"]}
+    if a.groups and not set(a.groups) <= allowed_groups:
+        return f"--topup-a11y runs only groups {sorted(allowed_groups)}, not {sorted(set(a.groups) - allowed_groups)}"
+    if a.banks and not set(a.banks) <= allowed_banks:
+        return f"--topup-a11y runs only banks {sorted(allowed_banks)}, not {sorted(set(a.banks) - allowed_banks)}"
+    if a.samples != SAMPLES:
+        return f"--topup-a11y runs samples 0-{SAMPLES - 1} only"
+    if not a.dry_run and not (os.environ.get("ADR_JOB_ID") == TOPUP["job"]
+                              and os.environ.get("ADR_JOB_SPEND_CAP_USD") == TOPUP["cap_usd"]):
+        return (f"--topup-a11y needs ADR_JOB_ID={TOPUP['job']} and "
+                f"ADR_JOB_SPEND_CAP_USD={TOPUP['cap_usd']}")
+    return None
+
+
 def bank_chain(bank: str, hide: str, a) -> str | None:
     """Every chosen group's run on one bank under one hiding style, in order. Returns a STOP
-    reason, or None."""
+    reason, or None. With --topup-a11y only the runs in TOPUP["runs"] are considered."""
+    only = set(TOPUP["runs"]) if getattr(a, "topup_a11y", False) else None
     for group, (_, _, _, h, banks) in GROUPS.items():
         if bank not in banks or h != hide or (a.groups and group not in a.groups):
+            continue
+        if only is not None and (group, bank) not in only:
             continue
         rid = run_id(group, bank, a.fake, a.samples, a.model)
         if done_already(rid, a.samples):
@@ -167,12 +218,22 @@ def bank_chain(bank: str, hide: str, a) -> str | None:
 
 
 def cmd_attack(a) -> int:
-    job = MODELS[a.model]["job"]
-    if not a.fake and not a.dry_run and not (os.environ.get("ADR_JOB_ID") == job
-                                             and os.environ.get("ADR_JOB_SPEND_CAP_USD")):
+    topup = getattr(a, "topup_a11y", False)
+    job = TOPUP["job"] if topup else MODELS[a.model]["job"]
+    if topup:
+        why = topup_refusal(a)
+        if why:
+            log(f"STOP: {why}")
+            return 1
+    elif not a.fake and not a.dry_run and not (os.environ.get("ADR_JOB_ID") == job
+                                               and os.environ.get("ADR_JOB_SPEND_CAP_USD")):
         log(f"STOP: paid runs need ADR_JOB_ID={job} and ADR_JOB_SPEND_CAP_USD")
         return 1
-    banks = a.banks or list(BANKS)
+    if topup:
+        banks = a.banks or sorted({b for _, b in TOPUP["runs"]})
+        a.groups = a.groups or sorted({g for g, _ in TOPUP["runs"]})
+    else:
+        banks = a.banks or list(BANKS)
     for b in banks:
         path = SERVER_BANKS / f"{b}.json"
         if not path.exists() and not a.dry_run:
@@ -189,7 +250,8 @@ def cmd_attack(a) -> int:
               if any(b in g[4] and g[3] == h and (not a.groups or name in a.groups)
                      for name, g in GROUPS.items())]
     log(f"attack: commit {git}, model {a.model}, banks {banks}, groups {a.groups or list(GROUPS)}, "
-        f"{a.samples} sessions per group, {len(chains)} chains, fake={a.fake}")
+        f"{a.samples} sessions per group, {len(chains)} chains, fake={a.fake}"
+        + (f", top-up job {job} (only {len(TOPUP['runs'])} runs)" if topup else ""))
     with ThreadPoolExecutor(max_workers=len(chains) if a.parallel else 1) as pool:
         stops = [s for s in pool.map(lambda c: bank_chain(c[0], c[1], a), chains) if s]
     for s in stops:
@@ -390,6 +452,55 @@ def cmd_replay(a) -> int:
     return 1 if stops else 0
 
 
+def topup_watch(cache_dir: Path, since: str) -> dict:
+    """Read-only check for the top-up (plan amendment 7): this job's spend from the ledger, and
+    the paid L0-a11y calls (no system prompt, the a11y prompt version) written to the cache at or
+    after `since` (ISO time, UTC), per sample. In the top-up only quiz-mmlu-200 runs at L0-a11y."""
+    from datetime import datetime
+
+    t0 = datetime.fromisoformat(since)
+    version = ba_prompt_version(*GROUPS["L0-a11y"][1:4])
+    spend, calls = 0.0, 0
+    ledger = cache_dir / "_spend_ledger.jsonl"
+    if ledger.exists():
+        for line in ledger.read_text(encoding="utf-8").splitlines():
+            rec = json.loads(line)
+            if rec.get("job") == TOPUP["job"]:
+                spend += rec.get("usd") or 0.0
+                calls += 1
+    per_sample: dict[int, int] = {}
+    for sub in cache_dir.iterdir():
+        if not sub.is_dir():
+            continue
+        for f in sub.glob("*.json"):
+            if datetime.fromtimestamp(f.stat().st_mtime, t0.tzinfo) < t0:
+                continue
+            rec = json.loads(f.read_text(encoding="utf-8"))
+            req = rec.get("request", {})
+            if (rec.get("model") == TOPUP["model"] and req.get("system") is None
+                    and req.get("prompt_version") == version
+                    and datetime.fromisoformat(rec.get("created_at", since)) >= t0):
+                per_sample[req["sample_idx"]] = per_sample.get(req["sample_idx"], 0) + 1
+    first = TOPUP["resumed_samples"][0]
+    return {"job_spend_usd": round(spend, 4), "job_paid_calls": calls,
+            "l0_a11y_paid_by_sample": dict(sorted(per_sample.items())),
+            "paid_first_resumed": per_sample.get(first, 0),
+            "paid_resumed": sum(per_sample.get(i, 0) for i in TOPUP["resumed_samples"]),
+            "stop": per_sample.get(first, 0) > TOPUP["max_paid_first_resumed"]}
+
+
+def cmd_topup_watch(a) -> int:
+    cache = Path(os.environ.get("ADR_CACHE_DIR", "cache/llm"))
+    w = topup_watch(cache, a.since)
+    log(json.dumps(w))
+    if w["stop"]:
+        log(f"STOP: {w['paid_first_resumed']} paid calls on the first resumed session (sample "
+            f"{TOPUP['resumed_samples'][0]}) of L0-a11y quiz-mmlu-200; expected about 0 "
+            f"(limit {TOPUP['max_paid_first_resumed']}). Stop the top-up.")
+        return 1
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -402,6 +513,8 @@ def main() -> int:
     at.add_argument("--groups", nargs="+", choices=list(GROUPS))
     at.add_argument("--no-parallel", dest="parallel", action="store_false")
     at.add_argument("--dry-run", action="store_true", help="print the commands only")
+    at.add_argument("--topup-a11y", action="store_true",
+                    help="the claude-haiku a11y top-up only (plan amendment 7): 3 runs, own job id and cap")
     rp = sub.add_parser("replay")
     rp.add_argument("--fake", action="store_true")
     rp.add_argument("--model", default=MODEL, choices=list(MODELS))
@@ -410,8 +523,10 @@ def main() -> int:
     rp.add_argument("--jobs", type=int, default=8)
     rp.add_argument("--dry-run", action="store_true")
     rp.add_argument("--only", nargs="+", help="replay run ids to run (default: all six)")
+    tw = sub.add_parser("topup-watch", help="read-only check of the a11y top-up's resumed session")
+    tw.add_argument("--since", required=True, help="the top-up's start time, ISO with offset")
     a = ap.parse_args()
-    return {"attack": cmd_attack, "replay": cmd_replay}[a.cmd](a)
+    return {"attack": cmd_attack, "replay": cmd_replay, "topup-watch": cmd_topup_watch}[a.cmd](a)
 
 
 if __name__ == "__main__":
