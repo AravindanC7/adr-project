@@ -58,8 +58,8 @@ class _Captured(Exception):
 
 def router_argv(run: str, work: Path) -> list[str]:
     """The run's run_real_router.py command line, rebuilt from its config.yaml and the manifest."""
-    conf = yaml.safe_load((Path("results/real-router") / run / "config.yaml").read_text())
-    man = json.loads((Path("results") / FREEZE / "freeze_manifest.json").read_text())
+    conf = yaml.safe_load((Path("results/real-router") / run / "config.yaml").read_text(encoding="utf-8"))
+    man = json.loads((Path("results") / FREEZE / "freeze_manifest.json").read_text(encoding="utf-8"))
     argv = [*ROUTER_FLAGS, "--pilot-outcomes", man["pilot"]["path"],
             "--low-effort", man["low_effort_ids"]["path"],
             "--ai-outcomes", *conf["ai_outcomes"]]
@@ -193,7 +193,7 @@ def evidence_by_check(evidence, th: dict, ai: dict) -> dict:
 
 # ------------------------------------------------------------------ report
 def _load(run: str, policy: str) -> dict:
-    return json.loads((OUT / "draws" / f"{run}--{policy}.json").read_text())
+    return json.loads((OUT / "draws" / f"{run}--{policy}.json").read_text(encoding="utf-8"))
 
 
 def _tpr(rec: dict, t: str, groups: list[str], n: dict) -> float:
@@ -234,7 +234,7 @@ def check_reproduces() -> list[str]:
     """The re-created replays must give the frozen runs' thresholds and TPR."""
     bad = []
     for r in RUNS:
-        frozen = json.loads((Path("results/real-router") / r / "metrics.json").read_text())
+        frozen = json.loads((Path("results/real-router") / r / "metrics.json").read_text(encoding="utf-8"))
         for p in POLICIES:
             rec = _load(r, p)
             fr = frozen["results"][p]
@@ -251,9 +251,9 @@ def loo_rows(run: str) -> list[dict]:
     import csv
 
     path = Path("results/real-router") / run / "leave_one_out.csv"
-    frozen = json.loads((Path("results/real-router") / run / "metrics.json").read_text())["results"]
+    frozen = json.loads((Path("results/real-router") / run / "metrics.json").read_text(encoding="utf-8"))["results"]
     rows = []
-    for r in csv.DictReader(path.open()):
+    for r in csv.DictReader(path.open(encoding="utf-8")):
         if r["threshold"] not in THRESHOLDS:
             continue
         full = frozen[r["policy"]]["results"][r["threshold"]]
@@ -273,7 +273,7 @@ def cost_rows() -> list[dict]:
               ("unseen model", f"{FREEZE}-unseen-model-all"),
               ("unseen survey", f"{FREEZE}-unseen-survey-all")]
     for panel, run in panels:
-        for r in csv.DictReader((Path("results/real-router") / run / "comparison.csv").open()):
+        for r in csv.DictReader((Path("results/real-router") / run / "comparison.csv").open(encoding="utf-8")):
             if r["threshold"] not in THRESHOLDS:
                 continue
             rows.append({"panel": panel, "run": run, "policy": r["policy"],
@@ -346,7 +346,7 @@ def plot(rows: list[dict], path: Path) -> None:
 def write_csv(rows: list[dict], path: Path) -> None:
     import csv
 
-    with path.open("w", newline="") as f:
+    with path.open("w", newline="", encoding="utf-8") as f:
         f.write(f"# {LABEL}\n")
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
@@ -366,7 +366,7 @@ def cmd_report(_a) -> int:
     write_csv(loo, OUT / "leave_one_check_out_unseen_model_all.csv")
     ev = _load(f"{FREEZE}-unseen-model-all", "router")["evidence"]
     (OUT / "evidence_by_check_unseen_model_all.json").write_text(
-        json.dumps({"label": LABEL, "evidence": ev}, indent=1))
+        json.dumps({"label": LABEL, "evidence": ev}, indent=1), encoding="utf-8")
     cost = cost_rows()
     write_csv(cost, OUT / "cost_vs_detection.csv")
     plot(cost, OUT / "cost_vs_detection.png")
@@ -379,7 +379,7 @@ def cmd_report(_a) -> int:
 def cmd_draws(a) -> int:
     rec = paired_draws(a.run, a.policy, a.boot)
     (OUT / "draws").mkdir(parents=True, exist_ok=True)
-    (OUT / "draws" / f"{a.run}--{a.policy}.json").write_text(json.dumps(rec))
+    (OUT / "draws" / f"{a.run}--{a.policy}.json").write_text(json.dumps(rec), encoding="utf-8")
     print(f"{a.run} {a.policy}: {len(rec['draws'])} draws")
     return 0
 
