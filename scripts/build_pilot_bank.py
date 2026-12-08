@@ -15,7 +15,7 @@ part, then one debrief. About 24 questions, 15-20 minutes.
     opinion trap's contradiction check needs both halves of a pair), and 2 handwritten open-text
     questions eligible for the canary (served plain until Archana's canary is on main).
 
-No held-out data: ASURRE holds the held-out survey (AGENTS.md section 8), so it isn't used, and
+No held-out data: ASURRE holds the held-out survey (docs/CONTRIBUTING.md section 8), so it isn't used, and
 every item is split "train". The selection is seeded, so the same raw files give the same bank.
 
 The output contains dataset questions (Pew's terms limit redistribution), so it is git-ignored

@@ -1,8 +1,8 @@
 # Contribution log
 
-Shared record of who did what, by step (AGENTS.md Section 9). The mid-term and final reports
+Shared record of who did what, by step (docs/CONTRIBUTING.md Section 9). The mid-term and final reports
 use it for the "contribution of each member" section, so keep it current. Update it at the
-**Sunday sync** (AGENTS.md Section 11).
+**Sunday sync** (docs/CONTRIBUTING.md Section 11).
 
 **How to add an entry:** one row per meaningful contribution (not every commit), newest at the
 bottom of your own block or of the table. Columns: date (YYYY-MM-DD), who, step #, what, link

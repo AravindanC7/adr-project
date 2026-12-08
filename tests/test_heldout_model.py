@@ -2,7 +2,7 @@
 
 Team decision, Nov 17 2026: claude-haiku replaces gemini-flash (Gemini needs a $50 minimum
 prepay). The held-out model never contributes to the failure map, thresholds or tuning, and runs
-only in the final --final evaluation (AGENTS.md section 8).
+only in the final --final evaluation (docs/CONTRIBUTING.md section 8).
 """
 
 import json

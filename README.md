@@ -3,8 +3,7 @@
 CSE 576 (Fall 2026), Project #7. A router that picks, question by question, which AI-use check
 to run next, and pauses a session for human review once the evidence is strong enough.
 
-**Start with [AGENTS.md](AGENTS.md)**: scope, contracts, the 56-step workflow, and who owns what.
-Live timeline: https://claude.ai/artifact/CoAhT5HJsBkLfWZbdZKFVz
+**Start with [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)**: scope, contracts, the 56-step workflow, and who owns what.
 
 ## Setup
 
@@ -270,7 +269,7 @@ Never send `state.score` to the browser.
 
 ## Contract changes beyond the Oct 17 draft
 
-These go beyond the Oct 17 draft in AGENTS.md section 6. **Items 1–8 are agreed by the team.**
+These go beyond the Oct 17 draft in docs/CONTRIBUTING.md section 6. **Items 1–8 are agreed by the team.**
 Items 9–12 (contracts v2) were agreed on Nov 2; items 13–15 were added on Nov 3 with the
 `arav/contracts-v2` PR (#5). Item 16 lands with the replay PR (#9) and was agreed on Nov 14.
 

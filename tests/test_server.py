@@ -13,7 +13,7 @@ from tests.stubs import StubCanary, StubDecoy
 VALID = {"mcq": 1, "likert": 3, "ranking": [3, 1, 0, 2], "numeric": 7, "open_text": "I like it."}
 ITEMS, ASSESSMENTS = load_bank(DEFAULT_BANK)
 
-# Words that must never reach the browser (AGENTS.md 6.5): ids, check names, router state.
+# Words that must never reach the browser (docs/CONTRIBUTING.md 6.5): ids, check names, router state.
 SECRETS = ["handwritten:", "|plain|", "variant", "mechanism", "decoy", "canary", "opinion_trap",
            "status", "score", "contrib", "history", "correct_option", "eligible", "escalated",
            "review"]

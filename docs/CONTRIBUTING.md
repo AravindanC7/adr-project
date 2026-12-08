@@ -1,29 +1,43 @@
-# Adaptive Defense Router — Project Context for AI Assistants
+# Contributing: project context, rules and contracts
 
-> **Read this whole file before writing any code.** It is the single source of truth for scope, formats, ownership and order of work. Three people (and their AI assistants) build pieces that plug into each other, so everyone must work from the same contracts and the same workflow.
->
-> **How to use this file:** put it at the root of the shared repo as `AGENTS.md` (and/or `CLAUDE.md`), or paste it at the start of your AI session. Then tell your assistant who you are: *"I am Arav / Archana / Harshini."* Section 12 has instructions specific to each person.
->
-> **Live timeline (dates, filters, dependency view):** https://claude.ai/artifact/CoAhT5HJsBkLfWZbdZKFVz
->
-> Last updated: Sat Oct 17, 2026. If this file and the timeline page disagree on a date, the timeline page wins; tell Arav so this file gets fixed.
+This is the team's reference for scope, shared formats, ownership and the order of work. Three
+people build pieces that plug into each other, so everyone works from the same contracts and the
+same workflow. Read it before changing shared code.
+
+Section numbers are the ones the rest of the repository cites (for example "section 8" for the
+held-out rule, or "rule 7" for human data), so those references point here. Sections 12 and 13
+(per-person day plans and the mid-term report checklist) were dropped once that work was done; the
+numbering is kept so that references stay valid. Older files that refer to AGENTS.md mean this
+file.
+
+Last updated: Oct 17, 2026, with later team decisions folded in where marked.
 
 ---
 
-## 0. Instructions for the AI assistant (read first)
+## 0. Working rules
 
-You are helping one member of a three-person course project team. Follow these rules:
-
-1. **Know whose assistant you are.** Ask your human which team member they are if they haven't said. Work mainly in that person's areas (Section 3). Each person owns their code; the others review it.
-2. **Never change the shared contracts alone.** Files under `adr/contracts/` define the formats everyone builds against (Section 6). After they are frozen on **Tue Oct 20**, a change needs agreement from all three humans. If a contract blocks you, stop, explain the problem to your human, and propose the change in writing. Do not work around it with a private format.
-3. **Respect the dependency order** (Section 9). Before starting a step, check what it waits on. If an input from another person is not ready, build against a small stub that follows the contract, and say clearly that it is a stub.
-4. **Stay in scope** (Section 2). Screenshot or visual-channel attacks are out of scope. Do not add them.
-5. **Every LLM call goes through the shared cached client** (`adr/harness/llm_client.py`). Never call a provider API directly anywhere else. Never hard-code API keys; read them from `.env`.
-6. **Never tune anything on the held-out model or the held-out survey** (Section 8). That includes prompts, thresholds, smoothing constants and feature choices.
-7. **Human data is sensitive.** Do not collect data from real people until the human-subjects decision (step #24) says it is allowed. Telemetry records timings and counts only, never the actual keys typed. Never store names or emails next to responses.
-8. **Results go into the outcome table format, saved to shared storage.** Nothing important may live only inside a notebook or on one laptop.
-9. **Keep it simple.** This is a 7-week course project with 3 people instead of the usual 4–5. Prefer the simplest version that answers the research question. Check the scope tier (Section 2.2) before adding anything.
-10. **When unsure about anything that affects another person's work, ask your human** rather than guessing.
+1. **Work in your own areas.** Each person owns their code (Section 3); the others review it.
+2. **Never change the shared contracts alone.** Files under `adr/contracts/` define the formats
+   everyone builds against (Section 6). Since they were frozen on **Tue Oct 20**, a change needs
+   agreement from all three people. If a contract blocks you, explain the problem and propose the
+   change in writing. Do not work around it with a private format.
+3. **Respect the dependency order** (Section 9). Before starting a step, check what it waits on.
+   If an input from another person is not ready, build against a small stub that follows the
+   contract, and say clearly that it is a stub.
+4. **Stay in scope** (Section 2). Screenshot or visual-channel attacks are out of scope.
+5. **Every LLM call goes through the shared cached client** (`adr/harness/llm_client.py`). Never
+   call a provider API directly anywhere else. Never hard-code API keys; read them from `.env`.
+6. **Never tune anything on the held-out model or the held-out survey** (Section 8). That includes
+   prompts, thresholds, smoothing constants and feature choices.
+7. **Human data is sensitive.** No data from real people unless the human-subjects decision
+   (step #24) allows it. Telemetry records timings and counts only, never the keys typed. Never
+   store names or emails next to responses.
+8. **Results go into the outcome table format, saved to shared storage.** Nothing important lives
+   only in a notebook or on one laptop.
+9. **Keep it simple.** Prefer the simplest version that answers the research question, and check
+   the scope tier (Section 2.2) before adding anything.
+10. **When unsure about anything that affects another person's work, ask them** rather than
+    guessing.
 
 ---
 
@@ -472,7 +486,7 @@ Each step lists what it waits on and what it unblocks. **Your step cannot finish
 
 ```
 adr-project/
-├── AGENTS.md                 # this file (also CLAUDE.md)
+├── docs/CONTRIBUTING.md      # this file
 ├── README.md                 # setup and how to run each part
 ├── pyproject.toml            # Python 3.11; pydantic v2, pandas, pyarrow, fastapi, pytest
 ├── .env.example              # API key names only, never values
@@ -517,120 +531,12 @@ adr-project/
 
 ---
 
-## 12. Per-person instructions
+## 12–13. (Removed)
 
-Find your human's section. It lists their steps, what they wait on from others, and what others wait on from them. **Treat every "others wait on you" date as a hard deadline.**
-
-### 12.1 If your human is **Arav**
-
-**Role:** contracts (outcome table, mechanism interface, router API; co-owns item schema), attacker harness and shared LLM client, router, replay simulation, baselines, RQ2–RQ4, final report integration.
-
-**Own steps:** #2, #5, #6, #7, #9, #13, #20, #22, #26, #27, #32, #33, #36, #38, #41, #42, #51, #56
-
-**Day 1 (Sun Oct 18):** create the repo with the layout in Section 10, `pyproject.toml`, `.env.example` and the cached `llm_client.py`. Start writing `adr/contracts/` from Section 6. Mon: review Harshini's schema; book the mentor slot. Tue: freeze contracts.
-
-**Waits on from others:**
-
-| You need | From | Due | For your step |
-|---|---|---|---|
-| #12 Mid-term slice run: first failure-map cells | Archana | Fri Oct 23 | #13 (Fri Oct 23) |
-| #10 Answer-key decoys and opinion trap v0 | Archana | Thu Oct 22 | #20 (Thu Oct 29) |
-| #19 Mechanism injection in the front end | Harshini | Thu Oct 29 | #22 (Sun Nov 1) |
-| #29 Large harness runs, outcome table v1 | Archana | Sun Nov 8 | #32 (Mon Nov 9) |
-| #34 Failure-mode map v1 | Archana | Thu Nov 12 | #38 (Sun Nov 15) |
-| #40 Failure-mode map v2 | Archana | Wed Nov 18 | #42 (Fri Nov 20) |
-
-**Others wait on you:**
-
-| Your step | Due | Needed by | For their step |
-|---|---|---|---|
-| #6 Item schema spec frozen | Tue Oct 20 | Archana | #8 (Wed Oct 21), #18 (Wed Oct 28) |
-| #6 Item schema spec frozen | Tue Oct 20 | Harshini | #11 (Fri Oct 23) |
-| #7 Outcome table, mechanism interface, router API frozen | Tue Oct 20 | Archana | #10 (Thu Oct 22), #17 (Tue Oct 27) |
-| #9 Copy-paste attacker harness | Thu Oct 22 | Archana | #12 (Fri Oct 23), #31 (Sun Nov 8) |
-| #20 Document-upload attacker mode | Thu Oct 29 | Archana | #29 (Sun Nov 8) |
-| #22 Browser-agent attacker mode | Sun Nov 1 | Archana | #29 (Sun Nov 8) |
-| #26 Router running on real outcome rows | Wed Nov 4 | Harshini | #28 (Fri Nov 6) |
-
-**Watch out:** #12 and #13 are both due Fri Oct 23. Build the router on **synthetic** map cells from Tuesday so only the final run depends on Archana's slice.
-
-### 12.2 If your human is **Archana**
-
-**Role:** dataset loaders and human answer distributions, held-out splits, mechanism library (decoys, opinion traps, canaries, writing-style signal, glitch tokens), running the harness at scale, failure-mode map (RQ1), non-native writer analysis, novelty check.
-
-**Own steps:** #8, #10, #12, #17, #18, #21, #29, #31, #34, #37, #40, #45, #55
-
-**Day 1 (Sun Oct 18):** download OpinionQA, MMLU and ARC. Start the OpinionQA loader against the **draft** `Item` fields in Section 6.1, producing `list[Item]` plus a human distribution per item. Expect small field renames before Tue; keep the mapping code in one place so renames are cheap. Mon: finish OpinionQA, start MMLU/ARC.
-
-**Waits on from others:**
-
-| You need | From | Due | For your step |
-|---|---|---|---|
-| #6 Item schema spec frozen | Harshini + Arav | Tue Oct 20 | #8 (Wed Oct 21), #18 (Wed Oct 28) |
-| #7 Outcome table and mechanism interface frozen | Arav | Tue Oct 20 | #10 (Thu Oct 22), #17 (Tue Oct 27) |
-| #9 Copy-paste attacker harness | Arav | Thu Oct 22 | #12 (Fri Oct 23), #31 (Sun Nov 8) |
-| #20 Document-upload attacker mode | Arav | Thu Oct 29 | #29 (Sun Nov 8) |
-| #22 Browser-agent attacker mode | Arav | Sun Nov 1 | #29 (Sun Nov 8) |
-| #39 Pilot data cleaned into the outcome table | Harshini | Sun Nov 15 | #40 (Wed Nov 18) |
-
-**Others wait on you:**
-
-| Your step | Due | Needed by | For their step |
-|---|---|---|---|
-| #10 Answer-key decoys and opinion trap v0 | Thu Oct 22 | Harshini | #19 (Thu Oct 29) |
-| #10 Answer-key decoys and opinion trap v0 | Thu Oct 22 | Arav | #20 (Thu Oct 29) |
-| #12 Mid-term slice run: first failure-map cells | Fri Oct 23 | Arav | #13 (Fri Oct 23) |
-| #17 Canary and prompt-leak trap spec | Tue Oct 27 | Harshini | #19 (Thu Oct 29) |
-| #29 Large harness runs, outcome table v1 | Sun Nov 8 | Arav | #32 (Mon Nov 9) |
-| #34 Failure-mode map v1 | Thu Nov 12 | Arav | #38 (Sun Nov 15) |
-| #40 Failure-mode map v2 | Wed Nov 18 | Arav | #42 (Fri Nov 20) |
-
-**Watch out:** #29 is the most important hand-off of the project. If any attacker mode is late, run the others first and append the late mode afterwards. Time-box the glitch-token probe (#31) to 2 days.
-
-### 12.3 If your human is **Harshini**
-
-**Role:** item schema spec (with Arav), web front end, mechanism injection, telemetry, server, behaviour-check features, human-subjects question, consent, pilot, live sessions, screen-reader test, mid-term report assembly, poster.
-
-**Own steps:** #3, #4, #6, #11, #15, #19, #23, #24, #25, #28, #30, #35, #39, #43, #44, #47, #50, #53
-
-**Day 1 (Sun Oct 18):** write up the item schema spec from the kickoff (start from Section 6.1) and send it to Arav. Mon: email Prof. Gupta about human-subjects coverage for the pilot and the TA about the demo window; set up the Overleaf ACL project and the contribution log. Then start the front-end skeleton that renders any `Item` (MCQ, Likert, open text).
-
-**Waits on from others:**
-
-| You need | From | Due | For your step |
-|---|---|---|---|
-| #10 Answer-key decoys and opinion trap v0 | Archana | Thu Oct 22 | #19 (Thu Oct 29) |
-| #17 Canary and prompt-leak trap spec | Archana | Tue Oct 27 | #19 (Thu Oct 29) |
-| #26 Router running on real outcome rows | Arav | Wed Nov 4 | #28 (Fri Nov 6) |
-
-**Others wait on you:**
-
-| Your step | Due | Needed by | For their step |
-|---|---|---|---|
-| #6 Item schema spec frozen | Tue Oct 20 | Archana | #8 (Wed Oct 21), #18 (Wed Oct 28) |
-| #6 Item schema spec frozen | Tue Oct 20 | Arav | #9 (Thu Oct 22) |
-| #19 Mechanism injection in the front end | Thu Oct 29 | Arav | #22 (Sun Nov 1) |
-| #39 Pilot data cleaned into the outcome table | Sun Nov 15 | Archana | #40 (Wed Nov 18) |
-
-**Watch out:**
-- Hidden traps must be *visually* hidden but present in the DOM and in copied text (Section 7.2). Do not use `display:none`, or agents and copy-paste won't see them.
-- Screen readers will also read hidden text aloud. That is exactly what step #44 tests, so keep the hiding method configurable.
-- Telemetry stores timings and counts only, never the keys typed.
-- If the human-subjects answer is not clear by **Sun Nov 1**, switch to the fallback: a team-only dry run with `data_origin = "dry_run"`, numbers labeled preliminary.
+Per-person day plans and the mid-term report checklist, no longer needed. The numbering is kept so
+that references to the sections below stay valid.
 
 ---
-
-## 13. Mid-term report (due Sun Oct 25) — what goes in
-
-| Section | Owner |
-|---|---|
-| Progress since proposal: contracts, loaders, harness, slice results, router prototype | Each owner writes their part; Harshini assembles |
-| Preliminary results: first failure-map cells (decoys + opinion traps, copy-paste, 2 models) and a router run | Archana + Arav |
-| Challenges: team of 3 vs the expected 4–5 (hence scope tiers), human-subjects question, pre-2020 data confound, API cost | All |
-| **Contribution of each member** (from the contribution log) | All |
-| Timeline to completion (Section 9, summarized) | Arav |
-
-Results freeze **Fri Oct 23**. Full draft **Sat Oct 24**; each person reads the sections they did not write. Submit **Sun Oct 25**.
 
 ## 14. Final report (8–10 pages, ACL format, due Fri Dec 4)
 

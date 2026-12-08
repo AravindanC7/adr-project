@@ -6,7 +6,7 @@ Passive: it changes nothing on the page and is scored on every answer, next to w
 check the question carried (README "Contract changes", item 6). The server passes it to the
 router as make_variant_id(item_id, "behaviour").
 
-Outcomes, first match wins (AGENTS.md section 6.2):
+Outcomes, first match wins (docs/CONTRIBUTING.md section 6.2):
 
   paste       text arrived without being typed:
                 * a paste of at least MIN_PASTE_CHARS characters, or
@@ -19,7 +19,7 @@ Outcomes, first match wins (AGENTS.md section 6.2):
               types.
   normal      none of the above.
 
-It uses counts and timings only (AGENTS.md rule 7). The answer is used for its length, never
+It uses counts and timings only (docs/CONTRIBUTING.md rule 7). The answer is used for its length, never
 its content.
 
 The reading floor counts the item's passage, which is not in RenderedItem.visible (the harness

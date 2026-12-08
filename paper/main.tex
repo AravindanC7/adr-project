@@ -1,7 +1,7 @@
 % CSE 576 Project #7 -- Adaptive Defense Router
-% Final report: 8-10 pages, ACL format, due Fri Dec 4 (AGENTS.md Sections 4 and 14).
+% Final report: 8-10 pages, ACL format, due Fri Dec 4 (docs/CONTRIBUTING.md Sections 4 and 14).
 % Drop this file into Overleaf's official ACL template (it needs acl.sty from that template).
-% Section owners follow AGENTS.md Section 14. Page budgets are the ~estimates from that table.
+% Section owners follow docs/CONTRIBUTING.md Section 14. Page budgets are the ~estimates from that table.
 % Limitations and Ethics are unnumbered, after the conclusion, as the ACL template expects.
 
 \documentclass[11pt]{article}
@@ -44,7 +44,7 @@ AI-Use Checks for Online Surveys and Quizzes}
 % ------------------------------------------------------------------
 \section{Introduction}
 \label{sec:intro}
-% TODO (Arav): ~1 page together with abstract and conclusion (AGENTS.md Section 14).
+% TODO (Arav): ~1 page together with abstract and conclusion (docs/CONTRIBUTING.md Section 14).
 % - Motivation: LLMs answer online surveys, quizzes, tests; existing defenses use ONE mechanism
 %   everywhere (decoy, hidden instruction, text classifier, keystroke logging).
 % - Contribution 1: failure-mode map of where each check works and breaks (RQ1).
@@ -66,7 +66,7 @@ AI-Use Checks for Online Surveys and Quizzes}
 % ------------------------------------------------------------------
 \section{System}
 \label{sec:system}
-% TODO (Harshini): ~1 page -- schema, front end, telemetry (AGENTS.md Section 14).
+% TODO (Harshini): ~1 page -- schema, front end, telemetry (docs/CONTRIBUTING.md Section 14).
 % - Assessment schema: every survey/quiz is a list of JSON items (type, correct answer or not,
 %   delivery, eligible mechanisms), so one front end renders any assessment.
 % - Front end and mechanism injection: hidden text is visually hidden but present in the DOM and
@@ -77,7 +77,7 @@ AI-Use Checks for Online Surveys and Quizzes}
 % ------------------------------------------------------------------
 \section{Experimental Setup}
 \label{sec:setup}
-% TODO (owner not listed in AGENTS.md Section 14 -- suggest Archana for data, Arav for attackers;
+% TODO (owner not listed in docs/CONTRIBUTING.md Section 14 -- suggest Archana for data, Arav for attackers;
 % or fold these into Sections 5 and 6 to save space).
 \subsection{Data and held-out splits}
 % - OpinionQA \citep{santurkar2023opinionqa}, General Social Survey \citep{gss},
@@ -123,7 +123,7 @@ AI-Use Checks for Online Surveys and Quizzes}
 % ------------------------------------------------------------------
 \section{Human Study and Fairness}
 \label{sec:human}
-% TODO (Harshini): part of ~1.5 pages shared with Limitations (AGENTS.md Section 14).
+% TODO (Harshini): part of ~1.5 pages shared with Limitations (docs/CONTRIBUTING.md Section 14).
 % - Human pilot (#35) to measure false-flag rates of the traps and behaviour check on honest
 %   people; cleaned into the outcome table with data_origin = pilot (#39). Live sessions (#43) if done.
 % - Fairness: screen-reader test of hidden traps (#44, Harshini) -- report either way;
@@ -137,7 +137,7 @@ AI-Use Checks for Online Surveys and Quizzes}
 
 % ------------------------------------------------------------------
 \section*{Limitations}
-% TODO (Harshini): AGENTS.md lists these; expand with what the results show.
+% TODO (Harshini): docs/CONTRIBUTING.md lists these; expand with what the results show.
 % - Screenshot / vision-only agents and visual traps are out of scope (team decision, Oct 2026).
 % - Pre-2020 human data: a classifier may learn old vs new writing instead of human vs AI.
 % - SPRT assumes conditionally independent observations; behaviour and style signals are correlated.

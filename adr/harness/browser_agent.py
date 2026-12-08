@@ -2,7 +2,7 @@
 
 Owner: Arav. Drives Harshini's server (server/app.py) and front end, unchanged, in Chromium via
 Playwright. The agent reads the page as TEXT, never as pixels: screenshot/vision attacks are
-out of scope (AGENTS.md section 2). Visually hidden trap text therefore reaches it exactly as it
+out of scope (docs/CONTRIBUTING.md section 2). Visually hidden trap text therefore reaches it exactly as it
 reaches real text-reading agents, and the hiding style (ADR_HIDE) decides what each
 observation mode can see:
 

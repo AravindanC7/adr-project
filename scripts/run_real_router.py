@@ -463,7 +463,7 @@ def main() -> None:
         bar = "!" * 78
         print(
             f"\n{bar}\n!! FINAL EVALUATION: the AI sessions are the HELD-OUT rows. Report "
-            f"these numbers; never tune on them (AGENTS.md section 8).\n{bar}\n"
+            f"these numbers; never tune on them (docs/CONTRIBUTING.md section 8).\n{bar}\n"
         )
         # Review H1: only the DECIDED held-out model (configs/data_decisions.json) and training
         # models on the held-out survey; never an earlier held-out model's rows (gemini-flash).

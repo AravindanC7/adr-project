@@ -81,4 +81,4 @@ new session id, so `/session/{id}` can be opened without DevTools.
 ## What the browser never gets
 
 The server keeps every item id, variant id, check name, answer key and score to itself
-(AGENTS.md 6.5). Each question carries a one-time `token` instead.
+(docs/CONTRIBUTING.md 6.5). Each question carries a one-time `token` instead.

@@ -3,7 +3,7 @@
 Owner: Arav. Replace with Archana's builder (adr/map/, step #34) as soon as it exists: that one
 adds confidence intervals and is the version the report uses. Nothing built here is a result.
 
-The held-out rule (AGENTS.md section 8) applies here as everywhere: the map is fitted ONLY on
+The held-out rule (docs/CONTRIBUTING.md section 8) applies here as everywhere: the map is fitted ONLY on
 rows with split == "train" from non-held-out models. Rows from the held-out model or the
 held-out survey are dropped before counting, and if nothing is left we refuse to build a map.
 
@@ -76,7 +76,7 @@ def quick_failure_map(
     if rows.empty:
         raise ValueError(
             "no train-split, non-held-out rows with a mechanism: refusing to fit a map on "
-            "held-out data (AGENTS.md section 8)"
+            "held-out data (docs/CONTRIBUTING.md section 8)"
         )
 
     def counts(part: pd.DataFrame) -> dict[str, int]:

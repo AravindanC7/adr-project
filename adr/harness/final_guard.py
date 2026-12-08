@@ -1,4 +1,4 @@
-"""The held-out guard for attacker runs (AGENTS.md section 8). Owner: Arav.
+"""The held-out guard for attacker runs (docs/CONTRIBUTING.md section 8). Owner: Arav.
 
 The held-out model (claude-haiku, `heldout: true` in configs/models.yaml) and the held-out survey
 (OSMI, split `heldout_survey`) are used ONLY in the final evaluation, once. Every attacker driver
@@ -63,7 +63,7 @@ def check_final(
             what.append(f"{len(held_items)} held-out survey item(s)")
         raise SystemExit(
             f"refusing {' and '.join(what)} without --final: the held-out model and survey run "
-            "only in the final evaluation (AGENTS.md section 8)"
+            "only in the final evaluation (docs/CONTRIBUTING.md section 8)"
         )
     if final and "final" not in run_id:
         raise SystemExit(f"--final runs need a run id containing 'final' (got {run_id!r})")
