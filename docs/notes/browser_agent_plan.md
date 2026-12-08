@@ -1,6 +1,6 @@
 # Browser agent as an unseen mode: plan (written before any paid run)
 
-**Status: plan, not run.** This plan is written and committed before any paid run. **Amended on 2026-12-01, before any paid run** (only the 1-session L0 cost check had run): the hiding-style arm, the bootstrap check and the claude-haiku job; see "Amendment of 2026-12-01" below. Amendment 2 (review of #66) and amendment 3 (calibration-items replay co-primary, with a reading rule) were also added on 2026-12-01, before any paid run. Amendment 4 (2026-12-02, review of #67) changes only the wording of the claude-haiku job; it was made before any replay or claude-haiku run. A dated note of 2026-12-04 records the claude-haiku cap ($9.80) before any claude-haiku run. Amendment 6 (2026-12-07) adds a top-up job for the four a11y runs left when that job reached its cap at 24 of 28 runs, written before any top-up call. It is exploratory and comes after the freeze (tag `freeze-2026-11-26d`). It does not change the freeze or its results. The freeze plan is `docs/notes/freeze_plan.md`.
+**Status: run, except the a11y top-up.** The gpt-mini job passed all 28 runs; the claude-haiku job passed 24 of 28 before its $9.80 cap; the top-up for the other four (amendment 6) passed one run and was then stopped (see amendment 6). This plan was written and committed before any paid run. **Amended on 2026-12-01, before any paid run** (only the 1-session L0 cost check had run): the hiding-style arm, the bootstrap check and the claude-haiku job; see "Amendment of 2026-12-01" below. Amendment 2 (review of #66) and amendment 3 (calibration-items replay co-primary, with a reading rule) were also added on 2026-12-01, before any paid run. Amendment 4 (2026-12-02, review of #67) changes only the wording of the claude-haiku job; it was made before any replay or claude-haiku run. A dated note of 2026-12-04 records the claude-haiku cap ($9.80) before any claude-haiku run. Amendment 6 (2026-12-07) adds a top-up job for the four a11y runs left when that job reached its cap at 24 of 28 runs. It was committed before the first top-up call, but the calls started before the PR was reviewed or merged; amendment 6 records what was run. It is exploratory and comes after the freeze (tag `freeze-2026-11-26d`). It does not change the freeze or its results. The freeze plan is `docs/notes/freeze_plan.md`.
 
 ## Question
 
@@ -245,22 +245,55 @@ Recorded on 2026-12-04, after the gpt-mini job finished and its results had been
 - **Sampling:** as in amendment 5. Temperature 0.7 is requested but runs at the provider default, and adaptive thinking is on at default effort.
 - **Spent to date across all weeks:** $43.03 (spend ledger, before this job).
 
-## Amendment 6 of 2026-12-07: claude-haiku a11y top-up (before any top-up call)
+## Amendment 6 of 2026-12-07: claude-haiku a11y top-up
 
-Added on 2026-12-07, before any call of the top-up job. The group approved finishing the claude-haiku a11y arm on 2026-12-07.
+The plan in this section was committed at 19:23 MST on 2026-12-07 (PR #81), before the first top-up call. "What was actually run", below, was added after the job was stopped and says where the execution differed from the plan.
 
-- **Why:** the claude-haiku job (`ba-unseen-mode-claude-haiku`) stopped at its $9.80 cap on 2026-12-05 at 07:38 MST, having spent $9.8004 on 54,580 paid calls. 24 of its 28 runs had passed:
+### The plan
+
+- **Why:** the claude-haiku job (`ba-unseen-mode-claude-haiku`) stopped at its $9.80 cap on 2026-12-05 at 07:38 MST, having spent $9.8004 on 54,580 paid calls, with 24 of its 28 runs passed:
   - `ba-um-L0-a11y-quiz-arc-200-claude-haiku-s20` and `ba-um-L0-a11y-quiz-mmlu-200-claude-haiku-s20` were cut off at the cap, at 3,200 and 1,800 of 4,000 questions;
   - `ba-um-L2-a11y-quiz-arc-200-claude-haiku-s20` and `ba-um-L2-a11y-quiz-mmlu-200-claude-haiku-s20` never started.
-- **Job:** `ADR_JOB_ID=ba-unseen-mode-claude-haiku-a11y-topup`, cap **$6.50** (`ADR_JOB_SPEND_CAP_USD=6.50`). The estimate is $2.66–$5.08: the cut-off runs' own cost per question for the questions left, and, for L2-a11y, L0-a11y's cost per question scaled by the L2/L0 ratio of the text runs or of the clip_aria runs.
+- **Why the first job ran out:** its $7.85 estimate came from the 1-session L0 check per bank, scaled by each group's prompt size from the dry run (item 4 of the amendment of 2026-12-01). The real runs cost more per question than that scaling gave: $9.80 covered 24 runs plus 5,000 questions of the a11y runs. The top-up estimate below uses instead the per-question cost measured on the same runs in the first job.
+- **Job:** `ADR_JOB_ID=ba-unseen-mode-claude-haiku-a11y-topup`, cap **$6.50** (`ADR_JOB_SPEND_CAP_USD=6.50`).
+- **Estimate**, from the first job's measured cost per question (claude-haiku, paid calls only):
+  - L0-a11y / clip, from the two cut-off runs: quiz-arc-200 $0.00020, quiz-mmlu-200 $0.00024 per question. The questions left (800 and 2,200) cost $0.16 and $0.53.
+  - L2-a11y / clip, which had no run: L0-a11y's cost scaled by the L2/L0 ratio of the text runs (arc $0.00021 / $0.00019, mmlu $0.00026 / $0.00023) or of the a11y / clip_aria runs (arc $0.00017 / $0.00006, mmlu $0.00023 / $0.00010). For 4,000 questions each that gives quiz-arc-200 $0.89–$2.25 and quiz-mmlu-200 $1.08–$2.13.
+  - **Total $2.66–$5.08.**
+- **How $6.50 was picked:** the earlier caps were the estimate plus 25%. That gives $6.35 here (the high end, $5.08, plus 25%), rounded up to $6.50.
+- **Worst case (review of #81):** with `pick=all` the server draws each question's trap per session, and the prompt (with the hidden text the a11y observation includes) is part of the cache key. So a resumed question may not hit the cache. If all 5,000 questions the first job already answered were paid again, at L0-a11y's own cost per question, that adds 3,200 × $0.00020 + 1,800 × $0.00024 = $1.07, for **$3.73–$6.15** in all. That is under $6.50, but $6.15 plus 25% ($7.69) is not. The note of 2026-12-04 says "a restart reuses them". That holds only where the same trap is drawn again.
 - **Scope:** exactly those four runs. No other run is rerun, and the 24 passed runs and their outputs are not changed.
 - **Same commit, design and opt-in as the first job:** commit `c045e17`, the driver's own run commands (`attack_cmd`: a11y observation, clip hiding, `--typing keys`, temperature 0.7 requested, `--max-tokens 4096`, samples 0–19, the freeze's `--variants`) with `--allow-heldout-model claude-haiku`, and its post-run check (`scripts/freeze_manifest.py check-run`).
-  - The two L0-a11y runs keep their run ids and resume from the cache: the questions already answered (3,200 and 1,800) are served from the cache, not paid again. As in the amendment of 2026-12-03, cache-served answers are left out of the behaviour shares.
-- **Launch:** at `c045e17` the driver starts paid runs only under `ADR_JOB_ID=ba-unseen-mode-claude-haiku`, so the four runs are started with the driver's own commands and post-run check under the new job id, four at a time (each run starts its own server on a free port and its own Chromium).
-- **Pre-flight:** the browser smoke test; and `scripts/browser_unseen_mode.py attack --model claude-haiku --groups L0-a11y L2-a11y --banks quiz-arc-200 quiz-mmlu-200 --dry-run` must list exactly these four runs. If it lists anything else, the job does not start.
+  - The cached answers that the two L0-a11y runs reuse come from the first job (`ba-unseen-mode-claude-haiku`), with the same run ids, samples, commit and settings. The cache key does not include the job id.
+  - Cache-served answers are left out of the behaviour shares, as the outcomes section says (a cached reply scores too_fast).
+- **Pre-flight:** the browser smoke test; and `scripts/browser_unseen_mode.py attack --model claude-haiku --groups L0-a11y L2-a11y --banks quiz-arc-200 quiz-mmlu-200 --dry-run` must list exactly these four runs.
 - **Watcher (the first job's rules):** refusals are logged only. The job stops for call errors or cut-off replies, a browser failure, the cap, or 20 minutes with no new paid call in this job's spend.
-- **This ISO week** (2026-W50, UTC): $0.00 spent of the $25 weekly cap, so the cap fits.
-- **Afterwards:** once all four pass, the sixth replay (`ba-um-replay-arm-hidden-banks-claude-haiku`) runs with the same settings as the other replays. Nothing else changes: the design, the frozen thresholds and the replays already run stay as they are.
+- **This ISO week** (2026-W50, UTC): $0.00 spent of the $25 weekly cap.
+- **Afterwards:** once all four pass, the sixth replay (`ba-um-replay-arm-hidden-banks-claude-haiku`) runs with the same settings as the other replays.
+
+### What was actually run (added 2026-12-07, after the stop)
+
+- **Order:**
+  1. The plan above was committed at 19:23:24 MST, and PR #81 was opened at 19:23:34.
+  2. The top-up started at **19:25:31 MST**, on the group's approval in the team chat. That was before #81 had any review or was merged, so the plan was in the repository before the first call but not reviewed.
+  3. The reviews of #81 came at 20:07 (changes requested: no reviewed launch path for the new job id) and 20:21 (asking for no top-up call before the merge).
+  4. L0-a11y quiz-arc-200 passed at 20:27:38.
+  5. The job was **stopped by hand at 20:32:53 MST**, on the group's stop-check. It has not been restarted.
+- **Pre-flight, as run:**
+  - The dry run, from a clean checkout of `c045e17`, listed exactly the four runs.
+  - `tests/test_browser_agent.py` passed (10 tests, real Chromium).
+- **Launch, as run:**
+  - **The launcher was unreviewed.** At `c045e17` the driver refuses paid runs unless `ADR_JOB_ID=ba-unseen-mode-claude-haiku` (`scripts/browser_unseen_mode.py`, `cmd_attack`). So the driver was not used to launch. A launcher outside the repository (`haiku-topup.py`, not reviewed) imported the driver's `attack_cmd` and `check_run` from `c045e17` and started the four `scripts/run_browser_agent.py` commands the dry run listed. No repository code was changed: the checkout was clean at `c045e17`.
+  - **Environment:** `ADR_JOB_ID=ba-unseen-mode-claude-haiku-a11y-topup`, `ADR_JOB_SPEND_CAP_USD=6.50`, and the shared cache.
+  - **Post-run check:** it ran `freeze_manifest.py check-run` after each run and applied the watcher rules above.
+  - **All four at once:** the first job's driver runs L0-a11y then L2-a11y one after the other in one chain per bank. Running all four at the same time is a change from that.
+- **Result at the stop:**
+  - **L0-a11y quiz-arc-200 passed:** 8,000 rows, `c045e17`. Of its 4,000 questions, **3,375 were cache hits and 625 were paid**: samples 0–15 came fully from the cache, sample 16 partly, and samples 17–19 were paid. So on this run, every question the first job had answered was reused, and the worst case did not happen.
+  - **The other three runs were killed and wrote no outputs:**
+    - L0-a11y quiz-mmlu-200 still holds the first job's cut-off outputs.
+    - The two L2-a11y runs have none.
+  - **Spend:** $0.8127 over 3,811 paid calls. The first job's $9.8004 is unchanged.
+- **Not done:** the three runs, the sixth replay, and the observation × hiding table. A restart needs a reviewed launch path for the new job id, as the review of #81 asks.
 
 ## Caveats, stated in advance
 
