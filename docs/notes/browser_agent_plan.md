@@ -1,6 +1,6 @@
 # Browser agent as an unseen mode: plan (written before any paid run)
 
-**Status: plan, not run.** This plan is written and committed before any paid run. **Amended on 2026-12-01, before any paid run** (only the 1-session L0 cost check had run): the hiding-style arm, the bootstrap check and the claude-haiku job; see "Amendment of 2026-12-01" below. Amendment 2 (review of #66) and amendment 3 (calibration-items replay co-primary, with a reading rule) were also added on 2026-12-01, before any paid run. Amendment 4 (2026-12-02, review of #67) changes only the wording of the claude-haiku job; it was made before any replay or claude-haiku run. It is exploratory and comes after the freeze (tag `freeze-2026-11-26d`). It does not change the freeze or its results. The freeze plan is `docs/notes/freeze_plan.md`.
+**Status: plan, not run.** This plan is written and committed before any paid run. **Amended on 2026-12-01, before any paid run** (only the 1-session L0 cost check had run): the hiding-style arm, the bootstrap check and the claude-haiku job; see "Amendment of 2026-12-01" below. Amendment 2 (review of #66) and amendment 3 (calibration-items replay co-primary, with a reading rule) were also added on 2026-12-01, before any paid run. Amendment 4 (2026-12-02, review of #67) changes only the wording of the claude-haiku job; it was made before any replay or claude-haiku run. A dated note of 2026-12-04 records the claude-haiku cap ($9.80) before any claude-haiku run. It is exploratory and comes after the freeze (tag `freeze-2026-11-26d`). It does not change the freeze or its results. The freeze plan is `docs/notes/freeze_plan.md`.
 
 ## Question
 
@@ -230,6 +230,20 @@ Added on 2026-12-04, before any claude-haiku browser-agent run. It changes no se
   - The run's `config.yaml` will still record the requested 0.7; the cache's `temperature_sent` records what was sent.
 - **gpt-mini (this job):** sent at 0.7, with no reasoning, as in the freeze.
 - **Effect on the reading rule:** none. Router and baselines replay the same sessions, and nothing is tuned. A comparison of the gpt-mini and claude-haiku browser results mixes model with sampling settings, and the write-up says so.
+
+## Note of 2026-12-04: claude-haiku cap set (before any claude-haiku run)
+
+Recorded on 2026-12-04, after the gpt-mini job finished and its results had been seen, and before any claude-haiku browser-agent call. The group approved the job on 2026-12-04. The design is unchanged.
+- **Cap rule** ("claude-haiku job" above): the lower of $9.80 and what is left of the ISO week minus $0.50.
+- **This ISO week** (2026-W49, Mon 2026-11-30 to Sun 2026-12-06, UTC, as the client counts it):
+  - weekly cap $25.00;
+  - spent $12.85 (`ba-unseen-mode-gpt-mini` $12.81, other jobs $0.03);
+  - left $12.15, so left minus $0.50 is $11.65.
+- **Cap:** **$9.80** (`ADR_JOB_SPEND_CAP_USD=9.80`), above the $7.85 estimate, so the job runs this week.
+  - If the cap is hit, the job stops. Answered calls are cached, and a restart reuses them.
+- **Job:** `ADR_JOB_ID=ba-unseen-mode-claude-haiku`, run as `scripts/browser_unseen_mode.py attack --model claude-haiku`, with the `--allow-heldout-model claude-haiku` opt-in (#67) and the replay fix (#77).
+- **Sampling:** as in amendment 5. Temperature 0.7 is requested but runs at the provider default, and adaptive thinking is on at default effort.
+- **Spent to date across all weeks:** $43.03 (spend ledger, before this job).
 
 ## Caveats, stated in advance
 
