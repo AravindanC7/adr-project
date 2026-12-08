@@ -295,6 +295,45 @@ The plan in this section was committed at 19:23 MST on 2026-12-07 (PR #81), befo
   - **Spend:** $0.8127 over 3,811 paid calls. The first job's $9.8004 is unchanged.
 - **Not done:** the three runs, the sixth replay, and the observation × hiding table. A restart needs a reviewed launch path for the new job id, as the review of #81 asks.
 
+## Amendment 7 of 2026-12-08: a reviewed opt-in for the three remaining top-up runs
+
+Added on 2026-12-08, before any of these three runs. Amendment 6 (PR #81) is the record of the top-up so far and is not changed here. These runs start only after both teammates have approved this PR's latest commit. No outside launcher is used.
+
+- **Runs:** exactly three, the ones amendment 6 left:
+  - `ba-um-L0-a11y-quiz-mmlu-200-claude-haiku-s20`, which resumes from the cache: samples 0–8 were answered by the first job;
+  - `ba-um-L2-a11y-quiz-arc-200-claude-haiku-s20`;
+  - `ba-um-L2-a11y-quiz-mmlu-200-claude-haiku-s20`.
+- **Opt-in:** `scripts/browser_unseen_mode.py attack --model claude-haiku --topup-a11y` (`TOPUP` in the driver). It allows claude-haiku, these three runs and samples 0–19 only, and needs `ADR_JOB_ID=ba-unseen-mode-claude-haiku-a11y-topup` together with `ADR_JOB_SPEND_CAP_USD=6.50`.
+  - It refuses any other model, group, bank, sample count, job id or cap, and has no fake mode.
+  - Without the flag the driver refuses that job id, as before; the normal path is unchanged.
+  - Tests: `tests/test_topup_a11y.py`.
+- **Cap: $6.50 for the whole job**, the $0.8127 spent on 2026-12-07 included. The client's job cap counts every ledger line tagged with the job id, so at most $5.69 more can be spent.
+  - Estimate for the three runs:
+    - L0-a11y quiz-mmlu-200: $0.53 for the 2,200 questions left; worst case $0.96 if all 4,000 are paid;
+    - L2-a11y quiz-arc-200: $0.89–$2.25;
+    - L2-a11y quiz-mmlu-200: $1.08–$2.13.
+  - That is $2.50–$4.91, worst case $5.34, or $6.15 with the $0.81 already spent, which is under $6.50.
+- **Budget, this ISO week (2026-W50, UTC):** $0.81 already spent, up to $5.69 for this job, and $18 for the TrapDoc / Integrity Shield runs: **$24.50 of the $25 weekly cap**.
+- **Chains:** as in the first job's driver, one chain per bank, in parallel: quiz-arc-200 runs L2-a11y; quiz-mmlu-200 runs L0-a11y, then L2-a11y. After every run the freeze's post-run check (`scripts/freeze_manifest.py check-run`) runs automatically, and a failure stops the job.
+- **Code:** this PR's commit, launched from a clean checkout of it.
+  - Against `c045e17` (the first job's commit) it adds this opt-in, the read-only `topup-watch` and the notes.
+  - The only other difference in the attack path is `server/app.py`'s demo-only frozen router (#73). It is active only with `ADR_DEMO=1`, which is never set for these runs, so the pages the agent sees are the same.
+- **Launch, exactly** (from the repository root of that checkout, with `ADR_CACHE_DIR` at the shared cache and the provider key in `.env`):
+
+  ```bash
+  export ADR_JOB_ID=ba-unseen-mode-claude-haiku-a11y-topup ADR_JOB_SPEND_CAP_USD=6.50
+  python scripts/browser_unseen_mode.py attack --model claude-haiku --topup-a11y --dry-run   # must list exactly the 3 runs
+  python -m pytest -q tests/test_browser_agent.py                                            # browser smoke test
+  START=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+  python scripts/browser_unseen_mode.py attack --model claude-haiku --topup-a11y              # the 3 runs
+  python scripts/browser_unseen_mode.py topup-watch --since "$START"                          # every 5 minutes while L0-a11y quiz-mmlu-200 runs
+  ```
+
+- **Watcher:** the first job's rules (refusals are logged only; stop for call errors or cut-off replies, a browser failure, the cap, or 20 minutes with no new paid call in this job's spend), plus a resume check:
+  - L0-a11y quiz-mmlu-200's samples 0–8 (1,800 questions) were answered by the first job and should come from the cache.
+  - `topup-watch` counts that run's paid calls per sample. It exits 1 with a STOP line if **sample 0, the first resumed session, has more than 20 paid calls**, against about 0 expected (20 is 10% of its 200 questions). Then the job is stopped and not restarted.
+- **Afterwards:** once all three pass, the sixth replay (hidden-banks arm) runs, and the observation × hiding table goes into the claude-haiku section of the results README.
+
 ## Caveats, stated in advance
 
 - This is exploratory and after the freeze.
