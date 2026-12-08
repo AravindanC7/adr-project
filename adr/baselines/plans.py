@@ -7,7 +7,7 @@
 Every policy serves only router.core.eligible_checks(): active mechanisms the item lists in
 eligible_mechanisms. All of these read only the failure map they are given. Pass the map fitted on the TRAIN rows
 (adr/replay/quick_map.py drops held-out rows, as will Archana's builder, #34): choosing a
-baseline's checks with held-out data would tune it on the evaluation set (AGENTS.md section 8).
+baseline's checks with held-out data would tune it on the evaluation set (docs/CONTRIBUTING.md section 8).
 """
 
 from __future__ import annotations

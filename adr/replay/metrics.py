@@ -1,4 +1,4 @@
-"""Respondent-level metrics for replayed sessions (AGENTS.md section 7.5), with bootstrap CIs.
+"""Respondent-level metrics for replayed sessions (docs/CONTRIBUTING.md section 7.5), with bootstrap CIs.
 
 Owner: Arav. Works on anything with `.final.score`, `.final.status`, `.checks_run` and
 `.items_to_decision`: ReplayResult here, and SessionResult from adr/router/synthetic.py.

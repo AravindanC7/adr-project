@@ -1,4 +1,4 @@
-"""Baselines 1-4 (AGENTS.md section 7.4, step #32). They share the router's SPRT scoring, so
+"""Baselines 1-4 (docs/CONTRIBUTING.md section 7.4, step #32). They share the router's SPRT scoring, so
 only the choice of check differs:
 
   1. Best single mechanism: one fixed check wherever the item allows it. Which check is picked

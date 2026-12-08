@@ -29,7 +29,7 @@ Three splits (adr/replay/quick_map.py):
                and the per-mechanism cap are calibrated (#42). The replay serves only these
                items, so sessions are shorter than the real thing.
   held-out     the held-out model and the held-out survey. Read ONLY with --final, which prints
-               a banner: report those numbers, never tune on them (AGENTS.md section 8).
+               a banner: report those numbers, never tune on them (docs/CONTRIBUTING.md section 8).
                It keeps the held-out model named in configs/data_decisions.json and the
                training models' rows on the held-out survey; AI rows from any other model
                flagged as held out (an earlier held-out model) are dropped, with a warning.
@@ -149,7 +149,7 @@ def load_logged(args, warnings: list[str]):
         warnings.append(f"map: {fmap.note}")
     if final:
         loud("FINAL EVALUATION ON HELD-OUT DATA (--final). Report these numbers; never tune "
-             "prompts, thresholds, caps or features on them (AGENTS.md section 8).")
+             "prompts, thresholds, caps or features on them (docs/CONTRIBUTING.md section 8).")
         heldout_model = decided_heldout_model()
         eval_rows = final_eval_rows(splits.heldout, heldout_model)
         dropped = splits.heldout[~splits.heldout.index.isin(eval_rows.index)]

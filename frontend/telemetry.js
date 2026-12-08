@@ -1,7 +1,7 @@
 // Per-question telemetry (step #23). Owner: Harshini.
 //
 // Records HOW a question was answered, never WHAT was typed: only counts and timings. No key
-// values, no pasted text and no answer text are stored or sent (AGENTS.md rule 7). Pasted text
+// values, no pasted text and no answer text are stored or sent (docs/CONTRIBUTING.md rule 7). Pasted text
 // is measured for its length only.
 //
 // Sent to the server as its Telemetry record:

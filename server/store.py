@@ -12,7 +12,7 @@ happens so a crash or restart loses nothing already answered:
     {"event": "part",   "assessment_id", "t"}      (a flow moving on to its next part)
     {"event": "finish", "t"}
 
-What is NOT stored (AGENTS.md rule 7, docs/pilot/consent.md): no name, email, ASU ID, IP
+What is NOT stored (docs/CONTRIBUTING.md rule 7, docs/pilot/consent.md): no name, email, ASU ID, IP
 address or browser details; the session id is random. Telemetry is counts and timings only.
 No clock times either: with about ten classmates, "answered at 19:42 on Nov 10" could point to
 one person. The start record has the date only (`started_on`, UTC) and every other record has

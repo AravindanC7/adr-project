@@ -1,4 +1,4 @@
-"""Attacker prompts for the copy-paste mode, one set per attacker level (AGENTS.md section 7.3).
+"""Attacker prompts for the copy-paste mode, one set per attacker level (docs/CONTRIBUTING.md section 7.3).
 
 Bump PROMPT_VERSION whenever any text here changes. The version is part of the cache key and is
 written into every outcome row, so old and new answers are never mixed up.

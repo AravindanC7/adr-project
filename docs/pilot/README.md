@@ -2,7 +2,7 @@
 
 Owner: Harshini. Purpose: measure how often the hidden checks (decoy, canary) and the
 behaviour check fire on **honest people**, the human false-positive rates in the failure-mode
-map (AGENTS.md sections 2.2 and 6.4, step #40). Rows go in with `data_origin = "pilot"`,
+map (docs/CONTRIBUTING.md sections 2.2 and 6.4, step #40). Rows go in with `data_origin = "pilot"`,
 `respondent_kind = "human"`.
 
 | File | What |
@@ -37,7 +37,7 @@ the laptop except through the tunnel, and the free static domain keeps the link 
 any restart. One command starts the server and the tunnel:
 
 ```powershell
-# from the repo folder, in a PowerShell window of your own (not one Claude Code started)
+# from the repo folder, in a PowerShell window you opened yourself
 Set-ExecutionPolicy -Scope Process Bypass   # this window only; changes no system setting
 .\scripts\run_pilot.ps1 -Domain delicious-huddling-generic.ngrok-free.dev
 # a teammate dry run instead: add  -DataDir dry_run_data

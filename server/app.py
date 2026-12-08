@@ -11,7 +11,7 @@ Wraps the router API (adr/contracts/router_api.py) over HTTP:
     POST /session/{id}/withdraw  removes the session and everything answered (Stop button)
     GET  /session/{id}/debrief   {paragraphs}: pilot only, and only once the session finished
 
-What the browser gets, and nothing more (AGENTS.md section 6.5, "Server-side only"): the
+What the browser gets, and nothing more (docs/CONTRIBUTING.md section 6.5, "Server-side only"): the
 visible question and whether the assessment is finished. An AI agent reads everything the page
 receives, so these stay on the server:
   * SessionState (score, status, contrib, history). A paused-for-review session looks finished.
@@ -145,7 +145,7 @@ INJECTED = ("decoy", "canary")
 Pick = Literal["all", "router"]
 EMPTY_MAP = FailureMap(version="empty", cells=[])
 # Words in a map's version that mark it as fitted on, or meant for, the final evaluation
-# (AGENTS.md section 8): the live server must never score anyone with one.
+# (docs/CONTRIBUTING.md section 8): the live server must never score anyone with one.
 HELDOUT_MARKERS = ("heldout", "held-out", "held_out", "final")
 Hide = Literal["clip", "clear", "clip_aria"]
 # Demo mode only: what an open respondent page shows when its session was reset away.
@@ -276,7 +276,7 @@ def load_failure_map(path: str | Path, pilot: bool = False) -> tuple[FailureMap,
                          "empty map")
     if any(m in fmap.version.lower() for m in HELDOUT_MARKERS):
         raise ValueError(f"{where}: map {fmap.version!r} is a held-out / final-evaluation map "
-                         "(AGENTS.md section 8); the live server must not route with it")
+                         "(docs/CONTRIBUTING.md section 8); the live server must not route with it")
     synthetic = "synthetic" in fmap.version.lower() or "SYNTHETIC" in fmap.note
     if pilot and synthetic:
         raise ValueError(f"{where}: map {fmap.version!r} is SYNTHETIC (invented numbers); "

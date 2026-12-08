@@ -65,7 +65,7 @@ def add_attacker_variant(rows: pd.DataFrame) -> pd.DataFrame:
         attacker_variant(lv, v) for lv, v in zip(rows["attacker_level"], pv, strict=True)
     ]
     return rows
-# Never used for fitting or evaluation before the final run (AGENTS.md section 8 + team decisions).
+# Never used for fitting or evaluation before the final run (docs/CONTRIBUTING.md section 8 + team decisions).
 FORBIDDEN_MODELS = frozenset({"claude-haiku", "gemini-flash"})
 FORBIDDEN_SOURCES = frozenset({"asurre_osmi_2017_18"})  # the held-out survey
 

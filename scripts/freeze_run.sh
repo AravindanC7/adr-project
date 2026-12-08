@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Experiment freeze, Sun Nov 22: the ONE final run (AGENTS.md section 8). Do not start it without
+# Experiment freeze, Sun Nov 22: the ONE final run (docs/CONTRIBUTING.md section 8). Do not start it without
 # the team's go. It needs #50 (cache-key lock, per-job spend cap) and #51 (calibration) merged and
 # the checkout at tag freeze-2026-11-26d.
 #

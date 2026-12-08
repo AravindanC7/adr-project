@@ -16,7 +16,7 @@ Prints:
      A, and (d) items the router serves plain before clearing: either no check is left (none
      with a map cell, or all capped) or the best check's utility is <= 0
   3. the honest score tail that sets the 1%-FPR threshold, router vs all_checks, per cap
-Run it on the calibration split (the default), never on held-out data (AGENTS.md section 8).
+Run it on the calibration split (the default), never on held-out data (docs/CONTRIBUTING.md section 8).
 On --synthetic it shows the method only: never tune final values on synthetic numbers.
 """
 
