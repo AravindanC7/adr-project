@@ -7,7 +7,8 @@ same workflow. Read it before changing shared code.
 Section numbers are the ones the rest of the repository cites (for example "section 8" for the
 held-out rule, or "rule 7" for human data), so those references point here. Sections 12 and 13
 (per-person day plans and the mid-term report checklist) were dropped once that work was done; the
-numbering is kept so that references stay valid.
+numbering is kept so that references stay valid. Older files that refer to AGENTS.md mean this
+file.
 
 Last updated: Oct 17, 2026, with later team decisions folded in where marked.
 
@@ -28,8 +29,8 @@ Last updated: Oct 17, 2026, with later team decisions folded in where marked.
    call a provider API directly anywhere else. Never hard-code API keys; read them from `.env`.
 6. **Never tune anything on the held-out model or the held-out survey** (Section 8). That includes
    prompts, thresholds, smoothing constants and feature choices.
-7. **Human data is sensitive.** No data from real people before the human-subjects decision
-   (step #24) allowed it. Telemetry records timings and counts only, never the keys typed. Never
+7. **Human data is sensitive.** No data from real people unless the human-subjects decision
+   (step #24) allows it. Telemetry records timings and counts only, never the keys typed. Never
    store names or emails next to responses.
 8. **Results go into the outcome table format, saved to shared storage.** Nothing important lives
    only in a notebook or on one laptop.

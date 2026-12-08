@@ -14,8 +14,6 @@ Final report: 8–10 pages, ACL format, due Fri Dec 4 (docs/CONTRIBUTING.md Sect
    Click Recompile and check it builds.
 3. Rename the project, e.g. `CSE576 P7 Adaptive Defense Router`.
 4. **Share** → invite `achidam8@asu.edu` (Arav) and `uulagan1@asu.edu` (Archana) as **editors**.
-5. Paste the Overleaf link into the team tracker and into docs/CONTRIBUTING.md (or tell Arav to add it),
-   and post it in the group chat.
 
 ## Notes
 
