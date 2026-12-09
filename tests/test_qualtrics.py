@@ -415,3 +415,43 @@ def test_release_keeps_the_saved_file(clean_env, tmp_path):
     assert inner.state.release(sid) is not None
     assert inner.state.release(sid) is None
     assert [p.stem for p in folder.glob("*.jsonl")] == [sid]
+
+
+# ---------------------------------------------------------------- answer, then the next page
+def test_answer_call_as_the_browser_makes_it(clean_env, tmp_path):
+    """Live test, Dec 8: question 1 loaded, Next then hung. The server side of that press: the
+    preflight and the POST exactly as question.js sends them both succeed and save the answer,
+    so the hang was the page not moving on afterwards (see the next test)."""
+    c = TestClient(make(tmp_path))
+    pre = {"Origin": ORIGIN, "Access-Control-Request-Method": "POST",
+           "Access-Control-Request-Headers": "content-type"}
+    r = c.options("/qualtrics/answer", headers=pre)
+    assert r.status_code == 200 and r.headers["access-control-allow-origin"] == ORIGIN
+    js = {"Origin": ORIGIN, "Content-Type": "application/json"}
+    t = c.post("/qualtrics/start", content="{}", headers=js).json()["t"]
+    folder = tmp_path / "qualtrics_test_data"
+    (saved,) = folder.iterdir()
+    size_at_start = saved.stat().st_size
+    q = c.post("/qualtrics/next", content=json.dumps({"t": t}), headers=js).json()["q"]
+    telemetry = {"time_on_item_ms": 5123, "keystroke_count": 0, "paste_events": 0,
+                 "focus_loss_count": 1}  # no first_key_ms: nothing was typed
+    r = c.post("/qualtrics/answer", headers=js, content=json.dumps(
+        {"t": t, "k": q["k"], "answer": 1, "telemetry": telemetry}))
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert r.headers["access-control-allow-origin"] == ORIGIN
+    assert saved.stat().st_size > size_at_start  # the answer is in the file
+    q2 = c.post("/qualtrics/next", content=json.dumps({"t": t}), headers=js).json()["q"]
+    assert q2["n"] == 2
+
+
+def test_qualtrics_js_never_leaves_next_stuck():
+    """question.js hides Qualtrics' Next on load, so it must show it again before clicking it,
+    and show it whenever the answer call fails (live test, Dec 8: stuck on question 1)."""
+    from pathlib import Path
+
+    js = (Path(DEFAULT_ITEMS).parent / "question.js").read_text(encoding="utf-8")
+    click = js[js.index('nextBtn.addEventListener("click"'):js.index("function send()")]
+    assert click.index("q.showNextButton()") < click.index("q.clickNextButton()")
+    assert "setTimeout(" in click and "nextBtn.isConnected" in click  # still here: show Next
+    assert ".catch(" in click and "message(" in click[click.index(".catch("):]
+    assert "showNextButton()" in js[js.index("function message("):js.index("function auxNode(")]
