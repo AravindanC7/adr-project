@@ -5,6 +5,112 @@ to run next, and pauses a session for human review once the evidence is strong e
 
 **Start with [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)**: scope, contracts, the 56-step workflow, and who owns what.
 
+## Dependencies
+
+- **Python 3.10 or newer.** Everything installs from `pyproject.toml` with `pip install -e .`.
+- **Core packages:** pydantic, pandas, pyarrow, numpy, PyYAML, python-dotenv, openpyxl, reportlab.
+- **Optional extras** (install only what you need, e.g. `pip install -e ".[dev,server,openai]"`):
+
+  | Extra | Packages | Needed for |
+  |---|---|---|
+  | `dev` | pytest, ruff, pypdf | the test suite |
+  | `server` | fastapi, uvicorn, httpx | the respondent web page and its tests |
+  | `browser` | playwright (then `python -m playwright install chromium`) | the browser-agent attacker and the front-end copy test |
+  | `plot` | matplotlib | `scripts/plot_budget_curve.py` |
+  | `openai`, `anthropic`, `google` | the provider SDKs | real model runs (offline `--fake` runs need none) |
+
+- **API keys:** copy `.env.example` to `.env` and fill in only the keys you use
+  (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...). `.env` is gitignored: never commit keys.
+- **Model list, prices and spend cap:** `configs/models.yaml` (tracked; use it as is).
+
+Step-by-step install commands for macOS/Linux and Windows are under [Setup](#setup).
+
+## Getting the data
+
+All datasets are public and are **not** in this repository: download each one from its official
+source into `data/raw/`, then build the question banks offline (no model calls).
+
+1. Download the raw files listed in the [Datasets](#datasets) table (MMLU, ARC, OpinionQA, GSS
+   2018, IPIP Big Five, and the three ASURRE source surveys) to the paths the table gives.
+2. Build the banks, as in [Build the banks](#build-the-banks):
+
+   ```bash
+   python scripts/prepare_gss_2018.py        # GSS: checks NORC's archive, writes data/raw/gss/gss.csv
+   python scripts/build_runs_v1.py           # all banks and variants -> data/processed/runs_v1/
+   python scripts/prepare_style_profile.py   # writing-style profile (never opens the held-out survey)
+   ```
+
+**Human pilot data is not distributed.** The pilot answers (`pilot_data/`), the pilot question
+bank (`server/pilot_items.json`) and every run folder that stores pilot session ids are
+gitignored and are not shared anywhere; only aggregate results are reported. The team's model
+outcome tables and run folders are kept in the team Drive (folder "ADR runs"), not in git.
+
+## Reproducing the main results
+
+**1. Offline smoke test (no API key, no data download, no cost).** It runs the attackers on 4
+handwritten items with a fake model, then replays the router and baselines on those outcomes:
+
+```bash
+python scripts/run_copy_paste.py --stub --fake --run-id stub-cp
+python scripts/run_doc_upload.py --stub --fake --run-id stub-du
+python scripts/run_replay.py --stub \
+    --outcomes results/outcomes/stub-cp.parquet results/outcomes/stub-du.parquet
+pytest                                     # full test suite, about 8 min
+```
+
+**2. The frozen final evaluation (the paper's headline table).** The headline numbers are TPR at
+the A_0.05 threshold (A_0.01 secondary), with 95% bootstrap CIs, for two held-out reports:
+*unseen model* (claude-haiku) and *unseen survey* (the held-out OSMI bank). They come from one
+driver run at the git tag **`freeze-2026-11-26d`**; the plan, every decision and the halted
+launches are in [docs/notes/freeze_plan.md](docs/notes/freeze_plan.md), with the sampling-settings
+erratum in [docs/notes/freeze_erratum_2026-12-04.md](docs/notes/freeze_erratum_2026-12-04.md).
+
+```bash
+git checkout freeze-2026-11-26d
+DRY_RUN=1 bash scripts/freeze_run.sh       # prints every command; runs nothing, no API calls
+# Full run: (a) 42 attacker runs, (b) 8 router replays, (c) reports and post-run checks
+bash scripts/freeze_run.sh > results/freeze-2026-11-26d/driver.log 2>&1
+# Router stage only, from finished attacker outputs (no API calls):
+ROUTER_ONLY=1 bash scripts/freeze_run.sh > results/freeze-2026-11-26d/driver.log 2>&1
+```
+
+- **Output:** `results/freeze-2026-11-26d/README.md` (both reports, written by
+  `scripts/freeze_report.py`, which fails loudly if any post-run check fails) and the router runs
+  in `results/real-router/freeze-2026-11-26d-unseen-*`.
+- **Inputs it needs:** the built banks in `data/processed/`, the freeze manifest
+  (`results/freeze-2026-11-26d/freeze_manifest.json`, from `scripts/freeze_manifest.py prep`),
+  the training outcome files and calibration runs it lists, and the pilot outcomes. Because the
+  pilot data is not distributed, people outside the team can run every step on their own data
+  but cannot rerun the router stage on our pilot sessions.
+- **Cost and API access:** stage (a) calls the OpenAI (`gpt-mini`) and Anthropic
+  (`claude-haiku`) APIs, with per-job spend caps of $2 and $8 and the team's $25 weekly cap in
+  `configs/models.yaml`. `ROUTER_ONLY=1` and `DRY_RUN=1` make no API calls.
+- **Exploratory analyses after the freeze** (paired router-minus-baseline differences,
+  leave-one-check-out; no API calls): `python scripts/post_freeze.py draws --run
+  freeze-2026-11-26d-unseen-model-all --policy router` for each run and policy, then
+  `python scripts/post_freeze.py report`. See
+  [docs/notes/post_freeze_exploratory.md](docs/notes/post_freeze_exploratory.md).
+
+Other result tables have their own READMEs with the exact commands: `results/m2/README.md`
+(decoy rates), `results/rq4/README.md` (attacker levels) and `results/baseline5/README.md`
+(published survey traps).
+
+## License
+
+The team's own source code and documentation in this repository are released under the
+**MIT License**; see [LICENSE](LICENSE). The license covers only that material. It does **not**
+cover the third-party datasets (MMLU, ARC, OpinionQA/Pew, GSS, IPIP, the ASURRE source surveys),
+the language models and their outputs (used through provider APIs under the providers' terms),
+the bundled Nunito font (SIL Open Font License 1.1), text quoted from published papers, or the
+Python packages this project installs. Each of those stays under its own license or terms; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for sources, licenses and required attributions.
+
+## Notice
+
+© 2026 Aravindan Chidambaram, Ulagarchana Ulaga Narasimhan, Harshini Balamurugan Vadivazhagi  
+Developed as a course project for CSE 576: Topics in NLP, Fall 2026, at Arizona State University.  
+Course instructor: Dr. Vivek Gupta.
+
 ## Setup
 
 Needs Python 3.10 or newer. macOS's built-in `python3` is 3.9 and won't work.
