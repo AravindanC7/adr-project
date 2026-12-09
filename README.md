@@ -107,7 +107,9 @@ Python packages this project installs. Each of those stays under its own license
 
 ## Notice
 
-<!-- COURSE NOTICE: paste the notice text here, with [copyright holders] = Aravindan Chidambaram, Ulagarchana Ulaga Narasimhan, Harshini Balamurugan Vadivazhagi -->
+© 2026 Aravindan Chidambaram, Ulagarchana Ulaga Narasimhan, Harshini Balamurugan Vadivazhagi  
+Developed as a course project for CSE 576: Topics in NLP, Fall 2026, at Arizona State University.  
+Course instructor: Dr. Vivek Gupta.
 
 ## Setup
 
